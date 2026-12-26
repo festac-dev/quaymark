@@ -68,7 +68,8 @@
         </details>
         <p class="form-error" id="formError" hidden></p>
         <button type="submit" class="primary">Create invoice link</button>
-        <p class="hint">The invoice lives in the link itself. Nothing to sign up for.</p>
+        <p class="hint">The invoice lives in the link itself. Nothing to sign up for.
+        Links are unsigned, so send yours through a channel the payer trusts.</p>
       </form>
 
       <div class="card demo-card">
@@ -99,7 +100,7 @@
       <div class="proof-head">
         <div>
           <p class="eyebrow">Invoice <span id="pId"></span></p>
-          <p class="proof-amount"><span id="pAmount"></span> <span class="unit">USDC</span></p>
+          <p class="proof-amount"><span id="pAmount"></span> <span class="unit" id="pUnit">USDC</span></p>
           <p class="proof-note" id="pNote"></p>
         </div>
         <div class="stamp" id="pStamp">Checking…</div>
@@ -114,6 +115,15 @@
       </dl>
 
       <div id="pWarning" class="warning" hidden></div>
+
+      <h3>How to pay this invoice</h3>
+      <div id="payerPanel" class="payer-panel"></div>
+      <p class="hint">
+        Invoice links are unsigned: anyone holding one could edit the amount
+        or recipient and re-share it. A link is only as trustworthy as
+        whoever sent it — check the recipient, issuer and memo above before
+        paying.
+      </p>
 
       <h3>Payments counted</h3>
       <ul id="pCounted" class="payments"></ul>

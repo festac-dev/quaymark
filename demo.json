@@ -11,6 +11,7 @@
     {
       "id": "QM-DEMO-001",
       "label": "Paid in full",
+      "status": "paid",
       "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
       "amount": 25,
       "assetCode": "USDC",
@@ -21,6 +22,7 @@
     {
       "id": "QM-DEMO-002",
       "label": "Part-paid",
+      "status": "part-paid",
       "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
       "amount": 25,
       "assetCode": "USDC",
@@ -31,6 +33,7 @@
     {
       "id": "QM-DEMO-003",
       "label": "Overpaid",
+      "status": "overpaid",
       "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
       "amount": 25,
       "assetCode": "USDC",
@@ -41,6 +44,7 @@
     {
       "id": "QM-DEMO-004",
       "label": "Wrong issuer",
+      "status": "wrong-issuer",
       "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
       "amount": 25,
       "assetCode": "USDC",
@@ -51,6 +55,7 @@
     {
       "id": "QM-DEMO-005",
       "label": "Unpaid",
+      "status": "unpaid",
       "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
       "amount": 25,
       "assetCode": "USDC",

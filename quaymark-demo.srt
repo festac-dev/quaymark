@@ -1,0 +1,35 @@
+1
+00:00:00,000 --> 00:00:11,692
+Quaymark. Invoice links that prove themselves paid, in USDC on Stellar. No screenshots, and no trust me, I sent it.
+
+2
+00:00:11,692 --> 00:00:26,600
+Here is the problem. Anyone can issue a token called USDC. The code is just a label. Only the issuer account makes it the real thing, and a screenshot from the payer proves nothing.
+
+3
+00:00:26,600 --> 00:00:43,044
+A freelancer sends one link. It states the amount, the exact USDC issuer, the recipient address, and a memo reference. No account, no database, and Quaymark never holds funds or keys.
+
+4
+00:00:43,044 --> 00:00:57,328
+When the payer pays, the link checks Horizon itself and stamps itself paid. This is a real testnet payment: twenty-five of twenty-five received, nothing still owed, with the transaction linked.
+
+5
+00:00:57,328 --> 00:01:12,236
+Now the catch. Twenty-five look-alike USDC arrived with the right memo, but from the wrong issuer. It counts for zero, the bill is still owed, and the proof page names the impostor issuer.
+
+6
+00:01:12,236 --> 00:01:27,864
+Part-payments add up and say so. Overpayments say so. Unpaid says so. Five real testnet invoices show every state an invoice can be in, and every hash opens on an explorer.
+
+7
+00:01:27,864 --> 00:01:41,836
+The money math is exact, in integer stroops, so one stroop short reads part-paid. Addresses are checksum-validated, crafted links are rejected, and twenty-six tests cover the edges.
+
+8
+00:01:41,836 --> 00:01:59,336
+Honest limits. The demo settles in stand-in testnet USDC, labelled everywhere, because canonical testnet USDC only comes from Circle's faucet. Links are unsigned, so they are only as trustworthy as whoever sent them.
+
+9
+00:01:59,336 --> 00:02:11,484
+Quaymark. Send one link, and it proves itself paid. Try the live demo, and read the code on GitHub, festac-dev, quaymark.

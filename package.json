@@ -1,8 +1,8 @@
 {
   "name": "quaymark",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "USDC invoice-proof links on Stellar",
-  "main": "index.js",
+  "main": "verify.mjs",
   "directories": {
     "test": "test"
   },
@@ -11,8 +11,15 @@
     "test": "node --test",
     "seed": "node scripts/seed-testnet.mjs"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "stellar",
+    "usdc",
+    "invoicing",
+    "payments",
+    "horizon",
+    "sep-7"
+  ],
+  "author": "Festus Joseph",
   "license": "ISC",
   "dependencies": {
     "@stellar/stellar-sdk": "^17.5.0"

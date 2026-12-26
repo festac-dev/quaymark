@@ -148,3 +148,12 @@ footer {
   display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
 }
 footer p { margin: 0; }
+
+.payer-panel { display: grid; gap: 8px; margin: 0 0 14px; }
+.pay-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  border: 1px dashed var(--line); border-radius: 12px; padding: 10px 14px;
+  background: #fff; word-break: break-all;
+}
+.copy-btn { padding: 6px 14px; font-size: .85rem; white-space: nowrap; }
+.sep7-link { font-weight: 700; color: var(--teal-dark); }

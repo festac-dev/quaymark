@@ -106,11 +106,11 @@ for (const [issuer, asset] of [
 
 // The four invoice scenarios, each tied to its memo/reference.
 const scenarios = [
-  { id: "QM-DEMO-001", label: "Paid in full", due: "25", pay: "25", asset: demoUSDC },
-  { id: "QM-DEMO-002", label: "Part-paid", due: "25", pay: "10", asset: demoUSDC },
-  { id: "QM-DEMO-003", label: "Overpaid", due: "25", pay: "30", asset: demoUSDC },
-  { id: "QM-DEMO-004", label: "Wrong issuer", due: "25", pay: "25", asset: lookalikeUSDC },
-  { id: "QM-DEMO-005", label: "Unpaid", due: "25", pay: null, asset: demoUSDC },
+  { id: "QM-DEMO-001", label: "Paid in full", status: "paid", due: "25", pay: "25", asset: demoUSDC },
+  { id: "QM-DEMO-002", label: "Part-paid", status: "part-paid", due: "25", pay: "10", asset: demoUSDC },
+  { id: "QM-DEMO-003", label: "Overpaid", status: "overpaid", due: "25", pay: "30", asset: demoUSDC },
+  { id: "QM-DEMO-004", label: "Wrong issuer", status: "wrong-issuer", due: "25", pay: "25", asset: lookalikeUSDC },
+  { id: "QM-DEMO-005", label: "Unpaid", status: "unpaid", due: "25", pay: null, asset: demoUSDC },
 ];
 
 const invoices = [];
@@ -133,6 +133,7 @@ for (const s of scenarios) {
   invoices.push({
     id: s.id,
     label: s.label,
+    status: s.status,
     recipient: keys.recipient.publicKey(),
     amount: Number(s.due),
     assetCode: "USDC",

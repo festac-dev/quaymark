@@ -1,0 +1,63 @@
+{
+  "network": "testnet",
+  "horizon": "https://horizon-testnet.stellar.org",
+  "note": "Demo invoices settle in testnet USDC issued by a stand-in issuer we control, because canonical testnet USDC is only distributed via Circle's browser faucet. The wrong-issuer invoice was paid with look-alike USDC from a second issuer. All hashes are real testnet transactions.",
+  "canonicalTestnetUsdcIssuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+  "demoIssuer": "GD47GI5HLUVONCQA4AA6LWTEBG2SL6MEXO55C7BGE5QVVPSQBFTEVTGW",
+  "lookalikeIssuer": "GCTTZVA5CRHQWOTJHHRWN4QKZRIXIVM3EX63L2WQPEL4BX56YODYGRNX",
+  "payer": "GDYAZF5PJMFJYOTTGCLZPX3OZZQ6JXB75U4ASM5KZTLT4E2XH2REEX62",
+  "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
+  "invoices": [
+    {
+      "id": "QM-DEMO-001",
+      "label": "Paid in full",
+      "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
+      "amount": 25,
+      "assetCode": "USDC",
+      "issuer": "GD47GI5HLUVONCQA4AA6LWTEBG2SL6MEXO55C7BGE5QVVPSQBFTEVTGW",
+      "memo": "QM-DEMO-001",
+      "paymentHash": "602f567f44619ae65df9416f0854a1589551e402c6d2b6a797ca5fb4939152fb"
+    },
+    {
+      "id": "QM-DEMO-002",
+      "label": "Part-paid",
+      "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
+      "amount": 25,
+      "assetCode": "USDC",
+      "issuer": "GD47GI5HLUVONCQA4AA6LWTEBG2SL6MEXO55C7BGE5QVVPSQBFTEVTGW",
+      "memo": "QM-DEMO-002",
+      "paymentHash": "c40994daf21f0fe9eb08822f6cf3c64764b7713cb4320841c46f15a0660b32bc"
+    },
+    {
+      "id": "QM-DEMO-003",
+      "label": "Overpaid",
+      "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
+      "amount": 25,
+      "assetCode": "USDC",
+      "issuer": "GD47GI5HLUVONCQA4AA6LWTEBG2SL6MEXO55C7BGE5QVVPSQBFTEVTGW",
+      "memo": "QM-DEMO-003",
+      "paymentHash": "bcad3deca8a1db7e79ea8a37f4b8e0c243f33b40da044a55e62f2b782d923c53"
+    },
+    {
+      "id": "QM-DEMO-004",
+      "label": "Wrong issuer",
+      "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
+      "amount": 25,
+      "assetCode": "USDC",
+      "issuer": "GD47GI5HLUVONCQA4AA6LWTEBG2SL6MEXO55C7BGE5QVVPSQBFTEVTGW",
+      "memo": "QM-DEMO-004",
+      "paymentHash": "d1489d295fe4cda451792608cb67c654720abb7c7ee4324d7f3c4f04039c42b1"
+    },
+    {
+      "id": "QM-DEMO-005",
+      "label": "Unpaid",
+      "recipient": "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
+      "amount": 25,
+      "assetCode": "USDC",
+      "issuer": "GD47GI5HLUVONCQA4AA6LWTEBG2SL6MEXO55C7BGE5QVVPSQBFTEVTGW",
+      "memo": "QM-DEMO-005",
+      "paymentHash": null
+    }
+  ],
+  "seededAt": "2026-12-26T15:41:49.862Z"
+}

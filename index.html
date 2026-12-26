@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quaymark — invoice links that prove themselves paid</title>
+<meta name="description" content="USDC invoice-proof links on Stellar. The link checks the asset issuer, recipient, amount and memo on-chain, then stamps itself paid.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="./">
+    <span class="brand-mark" aria-hidden="true">Q</span>
+    <span>Quaymark</span>
+  </a>
+  <span class="net-badge" id="netBadge">Stellar testnet</span>
+</header>
+
+<main>
+  <!-- Landing / create -->
+  <section id="homeView">
+    <div class="hero">
+      <p class="eyebrow">USDC invoicing on Stellar</p>
+      <h1>Send one link.<br>It proves itself paid.</h1>
+      <p class="lede">
+        A Quaymark invoice states the amount, the exact USDC issuer, your
+        address and a memo reference. When the payer pays, the link checks
+        Horizon itself and turns into a proof page either side can share.
+      </p>
+      <p class="lede small">
+        Look-alike USDC from the wrong issuer does not count. Part-payments
+        and overpayments say so, plainly. No custody, ever. Funds move
+        wallet to wallet.
+      </p>
+    </div>
+
+    <div class="grid">
+      <form id="createForm" class="card">
+        <h2>Make an invoice link</h2>
+        <label>
+          Your Stellar address
+          <input name="recipient" required spellcheck="false"
+                 placeholder="G..." autocomplete="off">
+        </label>
+        <div class="row">
+          <label>
+            Amount (USDC)
+            <input name="amount" required type="number" min="0.0000001"
+                   step="any" placeholder="25">
+          </label>
+          <label>
+            Reference / memo
+            <input name="memo" required maxlength="28" placeholder="INV-1042">
+          </label>
+        </div>
+        <label>
+          What is it for? <span class="optional">optional</span>
+          <input name="note" maxlength="90" placeholder="Design work, first milestone">
+        </label>
+        <details>
+          <summary>Asset issuer</summary>
+          <p class="hint">
+            Defaults to canonical testnet USDC. Change it only if your
+            invoice settles in a different issuer's USDC. The proof page
+            always shows the issuer it checked.
+          </p>
+          <input name="issuer" spellcheck="false" autocomplete="off">
+        </details>
+        <p class="form-error" id="formError" hidden></p>
+        <button type="submit" class="primary">Create invoice link</button>
+        <p class="hint">The invoice lives in the link itself. Nothing to sign up for.</p>
+      </form>
+
+      <div class="card demo-card">
+        <h2>See it working</h2>
+        <p>
+          Five real testnet invoices, already settled every way an invoice
+          can go. Open one and watch it check Horizon live.
+        </p>
+        <ul id="demoList" class="demo-list"></ul>
+        <p class="hint" id="demoNote"></p>
+      </div>
+    </div>
+
+    <section class="how">
+      <h2>How the check works</h2>
+      <ol>
+        <li><strong>Exact asset.</strong> Code <em>and</em> issuer must match. Anyone can issue a token called USDC; only one issuer is the real one.</li>
+        <li><strong>Exact recipient and memo.</strong> The payment must land at your address carrying the invoice reference.</li>
+        <li><strong>Honest totals.</strong> Payments add up across transactions. Short is part-paid, extra is overpaid, wrong issuer is called out by name.</li>
+      </ol>
+    </section>
+  </section>
+
+  <!-- Proof page -->
+  <section id="proofView" hidden>
+    <a class="back" href="./">&larr; Make your own invoice</a>
+    <article class="proof card">
+      <div class="proof-head">
+        <div>
+          <p class="eyebrow">Invoice <span id="pId"></span></p>
+          <p class="proof-amount"><span id="pAmount"></span> <span class="unit">USDC</span></p>
+          <p class="proof-note" id="pNote"></p>
+        </div>
+        <div class="stamp" id="pStamp">Checking…</div>
+      </div>
+
+      <dl class="facts">
+        <div><dt>Recipient</dt><dd class="mono" id="pRecipient"></dd></div>
+        <div><dt>Asset issuer checked</dt><dd class="mono" id="pIssuer"></dd></div>
+        <div><dt>Memo reference</dt><dd class="mono" id="pMemo"></dd></div>
+        <div><dt>Received so far</dt><dd id="pReceived">—</dd></div>
+        <div><dt>Still owed</dt><dd id="pRemaining">—</dd></div>
+      </dl>
+
+      <div id="pWarning" class="warning" hidden></div>
+
+      <h3>Payments counted</h3>
+      <ul id="pCounted" class="payments"></ul>
+      <p class="hint" id="pNone" hidden>No matching payment on testnet yet. Pay the address above with the exact memo, then re-check.</p>
+
+      <div class="proof-actions">
+        <button id="recheck" class="primary">Re-check Horizon</button>
+        <button id="copyLink">Copy proof link</button>
+      </div>
+      <p class="hint" id="pChecked"></p>
+    </article>
+  </section>
+</main>
+
+<footer>
+  <p>Quaymark watches and proves. It never holds your money or your keys.</p>
+  <p class="hint">Demo runs on Stellar testnet. Testnet USDC has no value.</p>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

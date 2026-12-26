@@ -1,0 +1,21 @@
+{
+  "name": "quaymark",
+  "version": "0.1.0",
+  "description": "USDC invoice-proof links on Stellar",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "seed": "node scripts/seed-testnet.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@stellar/stellar-sdk": "^17.5.0"
+  },
+  "type": "module"
+}

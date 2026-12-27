@@ -1,0 +1,20 @@
+# Never upload these. .local-secrets.json holds testnet seed keys.
+.local-secrets.json
+node_modules
+.video-build
+.github
+test
+scripts
+screenshots
+make_deck.py
+make_demo_video.py
+quaymark-deck.pdf
+quaymark-demo.mp4
+quaymark-demo.srt
+quaymark-demo-transcript.txt
+AUDIT.md
+DEPLOY.md
+README.md
+package.json
+package-lock.json
+dist-deploy

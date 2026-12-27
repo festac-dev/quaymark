@@ -22,6 +22,28 @@ export const MAINNET_USDC_ISSUER =
 export const DEMO_USDC_ISSUER =
   "GD47GI5HLUVONCQA4AA6LWTEBG2SL6MEXO55C7BGE5QVVPSQBFTEVTGW";
 export const HORIZON_TESTNET = "https://horizon-testnet.stellar.org";
+export const HORIZON_MAINNET = "https://horizon.stellar.org";
+
+// Network is part of the invoice, not ambient page state: a mainnet
+// invoice can never be checked against testnet Horizon (or the reverse)
+// by accident, and the signed payload covers it (see below). Links made
+// before this field existed decode as testnet, which is what they were.
+export const NETWORKS = {
+  testnet: {
+    horizon: HORIZON_TESTNET,
+    explorer: "https://stellar.expert/explorer/testnet",
+    usdcIssuer: TESTNET_USDC_ISSUER,
+    passphrase: "Test SDF Network ; September 2015",
+    label: "Stellar testnet",
+  },
+  mainnet: {
+    horizon: HORIZON_MAINNET,
+    explorer: "https://stellar.expert/explorer/public",
+    usdcIssuer: MAINNET_USDC_ISSUER,
+    passphrase: "Public Global Stellar Network ; September 2015",
+    label: "Stellar mainnet",
+  },
+};
 
 export const STROOPS_PER_UNIT = 10_000_000n;
 // Stellar amounts are int64 stroops; cap invoices well inside that.
@@ -146,22 +168,68 @@ export function validateInvoice(raw) {
   if (dueStroops === null || dueStroops <= 0n) {
     return fail("The amount must be above zero, with at most 7 decimal places.");
   }
+  const network = raw.network === undefined ? "testnet" : String(raw.network);
+  if (!Object.hasOwn(NETWORKS, network)) {
+    return fail("This link names an unknown Stellar network.");
+  }
+  // Cross-network canonical issuers are always a mistake (or a trick):
+  // mainnet USDC does not exist on testnet and vice versa. Custom
+  // issuers stay allowed on either network; they are labelled as such.
+  if (network === "mainnet" &&
+      (issuer === TESTNET_USDC_ISSUER || issuer === DEMO_USDC_ISSUER)) {
+    return fail("This mainnet invoice names a testnet USDC issuer. Refusing to check it.");
+  }
+  if (network === "testnet" && issuer === MAINNET_USDC_ISSUER) {
+    return fail("This testnet invoice names the mainnet USDC issuer. Refusing to check it.");
+  }
   const memo = String(raw.memo ?? "");
   if (!memo || utf8Length(memo) > 28) {
     return fail("The memo reference must be 1–28 bytes (Stellar text-memo limit).");
   }
   const id = String(raw.id || memo).slice(0, 64);
   const note = String(raw.note || "").slice(0, 140);
+  // Optional HMAC signature over the canonical invoice (see signInvoice).
+  // A malformed sig is rejected outright, never silently dropped, so a
+  // signed link cannot be downgraded to an unsigned one by mangling it.
+  let sig;
+  if (raw.sig !== undefined) {
+    if (typeof raw.sig !== "string" || !/^[0-9a-f]{64}$/.test(raw.sig)) {
+      return fail("This link carries a malformed signature.");
+    }
+    sig = raw.sig;
+  }
+  // Optional Ed25519 (Stellar-key) signature: `signer` is the creator's
+  // G... address, `sigEd` the base64url signature. Both or neither; a
+  // malformed or half-present pair is rejected, never dropped, so a
+  // signed link cannot be downgraded by mangling it.
+  let signer, sigEd;
+  if (raw.signer !== undefined || raw.sigEd !== undefined) {
+    if (!isStellarAddress(String(raw.signer || ""))) {
+      return fail("This link carries a malformed signer address.");
+    }
+    if (typeof raw.sigEd !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(raw.sigEd)) {
+      return fail("This link carries a malformed Ed25519 signature.");
+    }
+    signer = String(raw.signer).trim();
+    sigEd = raw.sigEd;
+  }
   return {
     ok: true,
     invoice: {
       id,
       recipient,
-      amount: Number(stroopsToString(dueStroops)),
+      // Exact decimal string, never Number: above ~9e8 units a double
+      // cannot hold stroop precision, so Number(amount) silently changed
+      // the invoice (exact payment classified part-/overpaid, SEP-7 and
+      // signed payloads carrying the wrong stroops). Regression-tested.
+      amount: stroopsToString(dueStroops),
       assetCode,
       issuer,
       memo,
+      network,
       ...(note ? { note } : {}),
+      ...(sig ? { sig } : {}),
+      ...(signer ? { signer, sigEd } : {}),
     },
   };
 }
@@ -261,38 +329,140 @@ export function classifyInvoice(invoice, payments) {
   };
 }
 
-export async function fetchPaymentsForAccount(
+// Horizon paging: follow _links.next (cursor) so an invoice paid more
+// than one page ago still settles — the old build read only the most
+// recent 100 payments, so a busy recipient account could hide a real
+// payment behind newer unrelated ones and read "unpaid".
+// Bounds: page size <= 200 (Horizon cap), at most maxPages pages
+// (default 10 x 100 = 1,000 payments), next links followed only on the
+// same origin as the Horizon base (SSRF guard), records de-duplicated
+// by operation id in case pages overlap while new payments land.
+// `truncated` is true when the page budget ran out with more history
+// unread — the proof page must say so instead of stamping "unpaid"
+// as if it had seen everything.
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+
+// One Horizon GET with a hard timeout and bounded retries. Horizon (and
+// the public mainnet instance especially) rate-limits: a 429 used to
+// fail the whole proof check. Retry-After is honoured but capped, so a
+// hostile or broken endpoint cannot park the page. 404 and other 4xx
+// are answers, not transient faults, and are never retried.
+async function fetchHorizonPage(url, { fetchImpl, timeoutMs, retries, sleepImpl }) {
+  let lastError;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) await sleepImpl(Math.min(4000, 250 * 2 ** attempt));
+    let res;
+    try {
+      const signal = typeof AbortSignal !== "undefined" &&
+          typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+      res = await fetchImpl(url, signal ? { signal } : undefined);
+    } catch (err) {
+      lastError = err; // network drop / timeout: transient, retry
+      continue;
+    }
+    if (!RETRYABLE_STATUS.has(res.status) || attempt === retries) return res;
+    const retryAfter = Number(res.headers?.get?.("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+      await sleepImpl(Math.min(5000, retryAfter * 1000));
+    }
+    lastError = new Error(`Horizon returned ${res.status}`);
+  }
+  throw lastError || new Error("Horizon unreachable");
+}
+
+export async function fetchPaymentsDetailed(
   accountId,
-  { horizon = HORIZON_TESTNET, limit = 100, fetchImpl = fetch } = {},
+  { horizon = HORIZON_TESTNET, limit = 100, maxPages = 10, fetchImpl = fetch,
+    timeoutMs = 10_000, retries = 2,
+    sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
 ) {
   if (!isStellarAddress(accountId)) throw new Error("Invalid Stellar address.");
-  const url =
-    `${horizon}/accounts/${accountId}/payments` +
-    `?limit=${limit}&order=desc&join=transactions`;
-  const res = await fetchImpl(url);
-  if (res.status === 404) return []; // account not funded yet: nothing received
-  if (!res.ok) throw new Error(`Horizon returned ${res.status}`);
-  const body = await res.json();
-  return (body._embedded?.records || [])
-    .filter((r) => PAYMENT_TYPES.has(r.type))
-    .map(normalisePayment);
+  const pageSize = Math.max(1, Math.min(200, Math.floor(limit) || 100));
+  const budget = Math.max(1, Math.min(50, Math.floor(maxPages) || 10));
+  const origin = new URL(horizon).origin;
+  let url =
+    `${horizon.replace(/\/+$/, "")}/accounts/${accountId}/payments` +
+    `?limit=${pageSize}&order=desc&join=transactions`;
+  const seen = new Set();
+  const payments = [];
+  let pages = 0;
+  let truncated = false;
+  const retryBudget = Math.max(0, Math.min(4, Math.floor(retries) || 0));
+  while (url && pages < budget) {
+    const res = await fetchHorizonPage(url, {
+      fetchImpl,
+      timeoutMs: Math.max(1000, Math.min(30_000, timeoutMs || 10_000)),
+      retries: retryBudget,
+      sleepImpl,
+    });
+    if (res.status === 404) {
+      return { payments: [], pages, truncated: false }; // not funded yet
+    }
+    if (!res.ok) throw new Error(`Horizon returned ${res.status}`);
+    const body = await res.json();
+    pages++;
+    const records = body._embedded?.records || [];
+    for (const record of records) {
+      const key =
+        record.id ||
+        record.paging_token ||
+        `${record.transaction_hash}|${record.type}|${record.to}|${record.amount}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (PAYMENT_TYPES.has(record.type)) payments.push(normalisePayment(record));
+    }
+    const next = body._links?.next?.href;
+    if (!records.length || !next || next === url) break;
+    let nextUrl;
+    try {
+      nextUrl = new URL(next);
+    } catch {
+      break;
+    }
+    if (nextUrl.origin !== origin) break; // never follow paging off-origin
+    if (pages >= budget) {
+      truncated = true;
+      break;
+    }
+    url = next;
+  }
+  return { payments, pages, truncated };
+}
+
+export async function fetchPaymentsForAccount(accountId, opts = {}) {
+  return (await fetchPaymentsDetailed(accountId, opts)).payments;
 }
 
 export async function verifyInvoice(invoice, opts = {}) {
   const checked = validateInvoice(invoice);
   if (!checked.ok) throw new Error(checked.error);
-  const payments = await fetchPaymentsForAccount(checked.invoice.recipient, opts);
+  const network = checked.invoice.network;
+  // Horizon follows the invoice's network unless a caller explicitly
+  // overrides it (tests, a private Horizon). The page never overrides.
+  const horizon = opts.horizon || NETWORKS[network].horizon;
+  const { payments, pages, truncated } = await fetchPaymentsDetailed(
+    checked.invoice.recipient,
+    { ...opts, horizon },
+  );
   return {
     ...classifyInvoice(checked.invoice, payments),
+    network,
+    horizon,
     checkedAt: new Date().toISOString(),
+    paymentsChecked: payments.length,
+    pagesChecked: pages,
+    truncated,
   };
 }
 
 // ---- Invoice links ----
-// The invoice lives in the link hash. Links are unsigned: anyone holding
-// one could edit the amount or recipient and re-share it, so a link is
-// only as trustworthy as whoever sent it. The proof page says so, and
-// always shows the exact recipient, issuer and memo it checked.
+// The invoice lives in the link hash. Unsigned links can be edited by
+// anyone holding them and re-shared, so an unsigned link is only as
+// trustworthy as whoever sent it. Creators can optionally HMAC-sign the
+// invoice (signInvoice below); the proof page always shows the exact
+// recipient, issuer and memo it checked either way.
 
 export function encodeInvoice(invoice) {
   const checked = validateInvoice(invoice);
@@ -318,6 +488,106 @@ export function decodeInvoice(encoded) {
   return checked.invoice;
 }
 
+// ---- Optional signed links (HMAC-SHA256) ----
+// The creator may sign the invoice with a shared secret. The signature
+// travels in the link; the secret never does. The payer enters the
+// secret (shared out-of-band, e.g. in the same trusted thread that
+// carried the link, or a call) and the proof page verifies that amount,
+// recipient, issuer, memo and note are exactly what was signed — so an
+// edited re-share fails loudly instead of looking identical.
+//
+// Honest limits: this is symmetric. Anyone with the secret can sign, so
+// it proves "unchanged since someone who knew the secret made it", not
+// identity. The signature in the link also lets an attacker brute-force
+// a weak secret offline, so PBKDF2 (120k iterations) slows that down and
+// the UI tells creators to use a long random secret. Asymmetric
+// (issuer-key) signing remains the stronger next step.
+
+export function canonicalInvoicePayload(invoice) {
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const inv = checked.invoice;
+  // Fixed field order, amount as integer stroops: no float formatting
+  // can make two different invoices share a payload, or one invoice
+  // produce two payloads.
+  // Testnet keeps the exact v1 payload so links signed before the
+  // network field existed still verify. Mainnet signs a v2 payload that
+  // names the network, so flipping a signed invoice between networks
+  // (either direction) breaks the signature.
+  if (inv.network === "mainnet") {
+    return JSON.stringify({
+      v: 2,
+      network: "mainnet",
+      id: inv.id,
+      recipient: inv.recipient,
+      amountStroops: parseStroops(inv.amount).toString(),
+      assetCode: inv.assetCode,
+      issuer: inv.issuer,
+      memo: inv.memo,
+      note: inv.note || "",
+    });
+  }
+  return JSON.stringify({
+    v: 1,
+    id: inv.id,
+    recipient: inv.recipient,
+    amountStroops: parseStroops(inv.amount).toString(),
+    assetCode: inv.assetCode,
+    issuer: inv.issuer,
+    memo: inv.memo,
+    note: inv.note || "",
+  });
+}
+
+async function hmacHex(payload, secret) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error("WebCrypto is not available in this browser.");
+  const enc = new TextEncoder();
+  const baseKey = await subtle.importKey(
+    "raw", enc.encode(secret), "PBKDF2", false, ["deriveKey"],
+  );
+  const key = await subtle.deriveKey(
+    { name: "PBKDF2", salt: enc.encode("quaymark-signed-invoice-v1"),
+      iterations: 120_000, hash: "SHA-256" },
+    baseKey,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await subtle.sign("HMAC", key, enc.encode(payload));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function requireSecret(secret) {
+  if (typeof secret !== "string" || secret.length < 12) {
+    throw new Error(
+      "Use a signing secret of at least 12 characters (long and random is best).",
+    );
+  }
+}
+
+export async function signInvoice(invoice, secret) {
+  requireSecret(secret);
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const { sig: _dropped, ...unsigned } = checked.invoice;
+  const sig = await hmacHex(canonicalInvoicePayload(unsigned), secret);
+  return { ...unsigned, sig };
+}
+
+export async function verifyInvoiceSignature(invoice, secret) {
+  requireSecret(secret);
+  const checked = validateInvoice(invoice);
+  if (!checked.ok || !checked.invoice.sig) return false;
+  const expected = await hmacHex(canonicalInvoicePayload(checked.invoice), secret);
+  const actual = checked.invoice.sig;
+  let diff = expected.length ^ actual.length;
+  for (let i = 0; i < Math.min(expected.length, actual.length); i++) {
+    diff |= expected.charCodeAt(i) ^ actual.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 // SEP-7 payment link a Stellar wallet can open with every field filled in.
 export function buildSep7Link(invoice) {
   const checked = validateInvoice(invoice);
@@ -330,7 +600,315 @@ export function buildSep7Link(invoice) {
     asset_issuer: inv.issuer,
     memo: inv.memo,
     memo_type: "MEMO_TEXT",
+    // Explicit network: a wallet set to the other network must refuse
+    // or switch, never silently pay testnet funds against a mainnet
+    // invoice (or real funds against a testnet one).
+    network_passphrase: NETWORKS[inv.network].passphrase,
     msg: `Pay invoice ${inv.id}`,
   });
   return `web+stellar:pay?${params.toString()}`;
+}
+
+// ---- Ed25519 signing with a Stellar key (asymmetric) ----
+// Stellar account keys ARE Ed25519 keys, so a creator can sign an invoice
+// with their Stellar secret key (S...) and any payer can verify it against
+// the creator's public G... address carried in the link — no shared secret,
+// nothing for the payer to type, and the signature proves the invoice came
+// from whoever controls that account, not merely "someone who knew a
+// password". The secret key is used in-page only and never leaves the
+// creator's browser; the UI says so and clears the field after signing.
+//
+// Implementation: pure BigInt twisted-Edwards arithmetic + WebCrypto
+// SHA-512, so verification works in every browser (WebCrypto Ed25519 is
+// still unevenly shipped). Cross-checked in tests against RFC 8032 vectors
+// and @stellar/stellar-sdk. Verification rejects small-order public keys
+// and R values and non-canonical S, closing the usual forgery classes.
+
+const ED_P = (1n << 255n) - 19n;
+const ED_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+const edMod = (a) => ((a % ED_P) + ED_P) % ED_P;
+function edPow(base, exp) {
+  let r = 1n, b = edMod(base), e = exp;
+  while (e > 0n) { if (e & 1n) r = (r * b) % ED_P; b = (b * b) % ED_P; e >>= 1n; }
+  return r;
+}
+const edInv = (a) => edPow(a, ED_P - 2n);
+const ED_D = edMod(-121665n * edInv(121666n));
+const ED_I = edPow(2n, (ED_P - 1n) / 4n);
+
+function edXRecover(y) {
+  const xx = edMod((y * y - 1n) * edInv(ED_D * y * y + 1n));
+  let x = edPow(xx, (ED_P + 3n) / 8n);
+  if (edMod(x * x - xx) !== 0n) x = edMod(x * ED_I);
+  if (edMod(x * x - xx) !== 0n) return null;
+  return x;
+}
+const ED_BY = edMod(4n * edInv(5n));
+const ED_BX = (() => { const x = edXRecover(ED_BY); return x & 1n ? ED_P - x : x; })();
+const ED_B = [ED_BX, ED_BY];
+
+// Extended coordinates (X, Y, Z, T) with x = X/Z, y = Y/Z: point adds
+// need no modular inversion, so verification stays fast on low-end
+// phones (affine adds measured ~0.6s on desktop; extended is ~50x less).
+const ED_D2 = edMod(2n * ED_D);
+const toExtended = ([x, y]) => [x, y, 1n, edMod(x * y)];
+const fromExtended = ([X, Y, Z]) => [edMod(X * edInv(Z)), edMod(Y * edInv(Z))];
+function edAddExt([X1, Y1, Z1, T1], [X2, Y2, Z2, T2]) {
+  const A = edMod((Y1 - X1) * (Y2 - X2));
+  const B = edMod((Y1 + X1) * (Y2 + X2));
+  const C = edMod(ED_D2 * T1 * T2);
+  const D = edMod(2n * Z1 * Z2);
+  const E = edMod(B - A), F = edMod(D - C), G = edMod(D + C), H = edMod(B + A);
+  return [edMod(E * F), edMod(G * H), edMod(F * G), edMod(E * H)];
+}
+function edMul(point, scalar) {
+  let result = [0n, 1n, 1n, 0n], addend = toExtended(point), e = scalar;
+  while (e > 0n) {
+    if (e & 1n) result = edAddExt(result, addend);
+    addend = edAddExt(addend, addend);
+    e >>= 1n;
+  }
+  return fromExtended(result);
+}
+function edAdd(p1, p2) { return fromExtended(edAddExt(toExtended(p1), toExtended(p2))); }
+const leToBig = (bytes) => {
+  let n = 0n;
+  for (let i = bytes.length - 1; i >= 0; i--) n = (n << 8n) | BigInt(bytes[i]);
+  return n;
+};
+const bigToLe = (n, len) => {
+  const out = new Uint8Array(len);
+  let v = n;
+  for (let i = 0; i < len; i++) { out[i] = Number(v & 0xffn); v >>= 8n; }
+  return out;
+};
+function edEncodePoint([x, y]) {
+  const out = bigToLe(y, 32);
+  if (x & 1n) out[31] |= 0x80;
+  return out;
+}
+function edDecodePoint(bytes) {
+  if (bytes.length !== 32) return null;
+  const sign = (bytes[31] & 0x80) !== 0;
+  const masked = Uint8Array.from(bytes); masked[31] &= 0x7f;
+  const y = leToBig(masked);
+  if (y >= ED_P) return null; // non-canonical
+  const x0 = edXRecover(y);
+  if (x0 === null) return null;
+  if (x0 === 0n && sign) return null; // RFC 8032: x=0 with sign bit is invalid
+  const x = (x0 & 1n) === (sign ? 1n : 0n) ? x0 : ED_P - x0;
+  return [x, y];
+}
+const edIsSmallOrder = (point) => {
+  const [x, y] = edMul(point, 8n);
+  return x === 0n && y === 1n;
+};
+async function sha512(bytes) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error("WebCrypto is not available in this browser.");
+  return new Uint8Array(await subtle.digest("SHA-512", bytes));
+}
+const concatBytes = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+};
+
+// Raw Ed25519 (RFC 8032). seed/publicKey/signature are Uint8Arrays
+// (32/32/64 bytes). Exported for tests and reuse; invoice helpers below
+// are the intended surface.
+export async function ed25519PublicKey(seed) {
+  if (seed.length !== 32) throw new Error("Ed25519 seed must be 32 bytes.");
+  const h = await sha512(seed);
+  const aBytes = Uint8Array.from(h.slice(0, 32));
+  aBytes[0] &= 248; aBytes[31] &= 63; aBytes[31] |= 64;
+  return edEncodePoint(edMul(ED_B, leToBig(aBytes)));
+}
+export async function ed25519Sign(seed, message) {
+  if (seed.length !== 32) throw new Error("Ed25519 seed must be 32 bytes.");
+  const h = await sha512(seed);
+  const aBytes = Uint8Array.from(h.slice(0, 32));
+  aBytes[0] &= 248; aBytes[31] &= 63; aBytes[31] |= 64;
+  const a = leToBig(aBytes);
+  const publicKey = edEncodePoint(edMul(ED_B, a));
+  const r = leToBig(await sha512(concatBytes(h.slice(32), message))) % ED_L;
+  const rEncoded = edEncodePoint(edMul(ED_B, r));
+  const k = leToBig(await sha512(concatBytes(rEncoded, publicKey, message))) % ED_L;
+  const s = (r + k * a) % ED_L;
+  return concatBytes(rEncoded, bigToLe(s, 32));
+}
+export async function ed25519Verify(publicKey, message, signature) {
+  try {
+    if (publicKey.length !== 32 || signature.length !== 64) return false;
+    const aPoint = edDecodePoint(publicKey);
+    const rPoint = edDecodePoint(signature.slice(0, 32));
+    if (!aPoint || !rPoint) return false;
+    if (edIsSmallOrder(aPoint) || edIsSmallOrder(rPoint)) return false;
+    const s = leToBig(signature.slice(32));
+    if (s >= ED_L) return false;
+    const k = leToBig(await sha512(
+      concatBytes(signature.slice(0, 32), publicKey, message))) % ED_L;
+    const left = edMul(ED_B, s);
+    const right = edAdd(rPoint, edMul(aPoint, k));
+    return left[0] === right[0] && left[1] === right[1];
+  } catch {
+    return false;
+  }
+}
+
+// ---- StrKey encode/decode (account G... and secret S...) ----
+function base32Encode(bytes) {
+  let bits = 0, value = 0, out = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte; bits += 8;
+    while (bits >= 5) { out += BASE32[(value >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += BASE32[(value << (5 - bits)) & 31];
+  return out;
+}
+function strKeyEncode(versionByte, payload32) {
+  const body = concatBytes(Uint8Array.from([versionByte]), payload32);
+  const crc = crc16([...body]);
+  return base32Encode(concatBytes(body, Uint8Array.from([crc & 0xff, crc >> 8])));
+}
+function strKeyDecode(text, versionByte) {
+  const t = String(text || "").trim();
+  if (!/^[A-Z2-7]{56}$/.test(t)) return null;
+  const decoded = base32Decode(t);
+  if (!decoded || decoded.length !== 35 || decoded[0] !== versionByte) return null;
+  const expected = crc16(decoded.slice(0, 33));
+  if (expected !== (decoded[33] | (decoded[34] << 8))) return null;
+  return Uint8Array.from(decoded.slice(1, 33));
+}
+// Public G... address for a Stellar secret key, or null if the secret is
+// not a valid checksummed S... key. Never throws on hostile input.
+export async function stellarSecretToPublic(secretKey) {
+  const seed = strKeyDecode(secretKey, 0x90);
+  if (!seed) return null;
+  return strKeyEncode(0x30, await ed25519PublicKey(seed));
+}
+
+const b64urlEncode = (bytes) =>
+  btoa(String.fromCharCode(...bytes)).replaceAll("+", "-")
+    .replaceAll("/", "_").replaceAll("=", "");
+const b64urlDecode = (text) => {
+  const b64 = text.replaceAll("-", "+").replaceAll("_", "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+};
+
+// v3 payload: always names the network and the signer, so a signature
+// cannot be transplanted onto another network or another signer's link.
+export function canonicalEdPayload(invoice) {
+  // Validate everything except the signature pair itself: during signing
+  // the invoice carries `signer` before `sigEd` exists, and the payload
+  // must be computable then. A signer in a finished link still requires
+  // a well-formed sigEd (validateInvoice enforces the pair everywhere
+  // else, including decode and verify).
+  const { signer: rawSigner, sigEd: _sig, ...rest } = invoice || {};
+  const checked = validateInvoice(rest);
+  if (!checked.ok) throw new Error(checked.error);
+  const inv = { ...checked.invoice,
+    signer: rawSigner ? String(rawSigner).trim() : "" };
+  if (inv.signer && !isStellarAddress(inv.signer)) {
+    throw new Error("This link carries a malformed signer address.");
+  }
+  return JSON.stringify({
+    v: 3, network: inv.network, signer: inv.signer || "",
+    id: inv.id, recipient: inv.recipient,
+    amountStroops: parseStroops(inv.amount).toString(),
+    assetCode: inv.assetCode, issuer: inv.issuer,
+    memo: inv.memo, note: inv.note || "",
+  });
+}
+
+// Sign with a Stellar secret key. The key is used locally and never
+// stored or sent; the returned invoice carries only signer + signature.
+export async function signInvoiceEd25519(invoice, secretKey) {
+  const seed = strKeyDecode(secretKey, 0x90);
+  if (!seed) {
+    throw new Error("That is not a valid Stellar secret key (S…, checksum check failed).");
+  }
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const { sigEd: _dropped, signer: _old, ...rest } = checked.invoice;
+  const signer = strKeyEncode(0x30, await ed25519PublicKey(seed));
+  const unsigned = { ...rest, signer };
+  const message = new TextEncoder().encode(canonicalEdPayload(unsigned));
+  const signature = await ed25519Sign(seed, message);
+  return { ...unsigned, sigEd: b64urlEncode(signature) };
+}
+
+// Verify with no secret at all: the signer's public address is in the
+// link. True only if every signed field is exactly as the signer made it.
+export async function verifyInvoiceEd25519(invoice) {
+  const checked = validateInvoice(invoice);
+  if (!checked.ok || !checked.invoice.sigEd) return false;
+  const publicKey = strKeyDecode(checked.invoice.signer, 0x30);
+  if (!publicKey) return false;
+  let signature;
+  try { signature = b64urlDecode(checked.invoice.sigEd); } catch { return false; }
+  const message = new TextEncoder().encode(canonicalEdPayload(checked.invoice));
+  return ed25519Verify(publicKey, message, signature);
+}
+
+// ---- Proof receipts ----
+// A downloadable snapshot of one check: the invoice, the verdict, and the
+// exact transactions counted/flagged, with Horizon + timestamp. A receipt
+// is not self-authenticating — anyone can write JSON — but every counted
+// hash can be re-checked on Horizon/explorer, and verifyProofReceipt
+// re-derives the verdict from the listed payments so an edited total or
+// status is caught offline. That is the honest claim, stated in the file.
+export function buildProofReceipt(invoice, result) {
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const slim = (p) => ({
+    hash: p.hash, from: p.from, to: p.to,
+    amountStroops: p.amountStroops ??
+      (parseStroops(p.amount)?.toString() ?? null),
+    assetCode: p.assetCode,
+    issuer: p.issuer, memo: p.memo, memoType: p.memoType,
+    createdAt: p.createdAt, successful: p.successful === true, type: p.type,
+  });
+  return {
+    kind: "quaymark-proof-receipt", v: 1,
+    note: "Snapshot of a Quaymark check. Re-verify each counted hash on " +
+      "Horizon or an explorer; totals/status can be re-derived offline " +
+      "with verifyProofReceipt. This file alone does not prove payment.",
+    invoice: checked.invoice,
+    network: result.network, horizon: result.horizon,
+    checkedAt: result.checkedAt, truncated: result.truncated === true,
+    paymentsChecked: result.paymentsChecked,
+    status: result.status, flags: result.flags,
+    dueStroops: result.dueStroops, receivedStroops: result.receivedStroops,
+    remainingStroops: result.remainingStroops,
+    excessStroops: result.excessStroops,
+    counted: result.counted.map(slim),
+    wrongIssuer: result.wrongIssuer.map(slim),
+    wrongAsset: result.wrongAsset.map(slim),
+  };
+}
+export function verifyProofReceipt(receipt) {
+  try {
+    if (!receipt || receipt.kind !== "quaymark-proof-receipt" || receipt.v !== 1) {
+      return { ok: false, error: "Not a Quaymark proof receipt." };
+    }
+    const payments = [...(receipt.counted || []), ...(receipt.wrongIssuer || []),
+      ...(receipt.wrongAsset || [])];
+    const derived = classifyInvoice(receipt.invoice, payments);
+    const fields = ["status", "dueStroops", "receivedStroops",
+      "remainingStroops", "excessStroops"];
+    for (const f of fields) {
+      if (String(derived[f]) !== String(receipt[f])) {
+        return { ok: false, error: `Receipt ${f} does not match its listed payments.` };
+      }
+    }
+    if (derived.counted.length !== (receipt.counted || []).length) {
+      return { ok: false, error: "Receipt counted list does not match its payments." };
+    }
+    return { ok: true, status: derived.status, flags: derived.flags };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
 }

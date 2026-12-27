@@ -8,12 +8,15 @@ import { fileURLToPath } from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4173);
+const host = process.env.HOST || "127.0.0.1";
 const PUBLIC_FILES = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/index.html", ["index.html", "text/html; charset=utf-8"]],
   ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/verify.mjs", ["verify.mjs", "text/javascript; charset=utf-8"]],
+  ["/qr.mjs", ["qr.mjs", "text/javascript; charset=utf-8"]],
+  ["/qr-vendor.mjs", ["qr-vendor.mjs", "text/javascript; charset=utf-8"]],
   ["/demo.json", ["demo.json", "application/json; charset=utf-8"]],
 ]);
 
@@ -23,11 +26,16 @@ createServer(async (req, res) => {
     "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",
     "content-security-policy":
-      "default-src 'self'; connect-src 'self' https://horizon-testnet.stellar.org; " +
+      "default-src 'self'; connect-src 'self' https://horizon-testnet.stellar.org https://horizon.stellar.org; " +
       "img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'",
   };
   try {
     const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    if (path === "/healthz" && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(200, { ...headers, "content-type": "application/json; charset=utf-8" });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, service: "quaymark" }));
+      return;
+    }
     const entry = PUBLIC_FILES.get(path);
     if (!entry || (req.method !== "GET" && req.method !== "HEAD")) {
       res.writeHead(404, { ...headers, "content-type": "text/plain; charset=utf-8" });
@@ -41,4 +49,4 @@ createServer(async (req, res) => {
     res.writeHead(404, { ...headers, "content-type": "text/plain; charset=utf-8" });
     res.end("Not found");
   }
-}).listen(port, () => console.log(`Quaymark at http://localhost:${port}`));
+}).listen(port, host, () => console.log(`Quaymark at http://${host}:${port}`));

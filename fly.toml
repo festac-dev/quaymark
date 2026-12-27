@@ -1,0 +1,20 @@
+# Fly.io deploy prep — NOT deployed. Needs `fly launch`/`fly deploy`
+# with Festus's Fly auth; app name must be claimed/changed there.
+app = "quaymark"
+primary_region = "jnb"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"

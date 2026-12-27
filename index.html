@@ -57,19 +57,49 @@
           What is it for? <span class="optional">optional</span>
           <input name="note" maxlength="90" placeholder="Design work, first milestone">
         </label>
+        <label>
+          Network
+          <select name="network">
+            <option value="testnet" selected>Stellar testnet (test funds)</option>
+            <option value="mainnet">Stellar mainnet (real funds)</option>
+          </select>
+        </label>
         <details>
           <summary>Asset issuer</summary>
           <p class="hint">
-            Defaults to canonical testnet USDC. Change it only if your
-            invoice settles in a different issuer's USDC. The proof page
-            always shows the issuer it checked.
+            Defaults to canonical USDC for the network above. Change it
+            only if your invoice settles in a different issuer's USDC.
+            The proof page always shows the issuer and network it checked,
+            and a cross-network canonical issuer is refused outright.
           </p>
           <input name="issuer" spellcheck="false" autocomplete="off">
+        </details>
+        <details>
+          <summary>Sign this link (optional)</summary>
+          <p class="hint">
+            Set a long, random secret and the link carries an HMAC signature
+            over the amount, recipient, issuer and memo. Share the secret with
+            the payer separately; they enter it on the proof page to confirm
+            the link was not edited. The secret itself never goes in the link.
+          </p>
+          <input name="signSecret" type="password" autocomplete="new-password"
+                 placeholder="At least 12 characters, long and random">
+          <p class="hint">
+            Stronger: sign with your Stellar secret key (S…). The link then
+            carries your public address and an Ed25519 signature any payer
+            can verify automatically — no shared secret to pass around.
+            The key is used only in this page, never sent or stored, and
+            the field is cleared after signing. Only sign on a device and
+            page you trust.
+          </p>
+          <input name="signKey" type="password" autocomplete="off"
+                 placeholder="Stellar secret key S… (optional)">
         </details>
         <p class="form-error" id="formError" hidden></p>
         <button type="submit" class="primary">Create invoice link</button>
         <p class="hint">The invoice lives in the link itself. Nothing to sign up for.
-        Links are unsigned, so send yours through a channel the payer trusts.</p>
+        Unsigned links can be edited by anyone holding them, so send yours
+        through a channel the payer trusts — or sign it above.</p>
       </form>
 
       <div class="card demo-card">
@@ -110,6 +140,7 @@
         <div><dt>Recipient</dt><dd class="mono" id="pRecipient"></dd></div>
         <div><dt>Asset issuer checked</dt><dd class="mono" id="pIssuer"></dd></div>
         <div><dt>Memo reference</dt><dd class="mono" id="pMemo"></dd></div>
+        <div><dt>Network checked</dt><dd id="pNetwork"></dd></div>
         <div><dt>Received so far</dt><dd id="pReceived">—</dd></div>
         <div><dt>Still owed</dt><dd id="pRemaining">—</dd></div>
       </dl>
@@ -119,10 +150,10 @@
       <h3>How to pay this invoice</h3>
       <div id="payerPanel" class="payer-panel"></div>
       <p class="hint">
-        Invoice links are unsigned: anyone holding one could edit the amount
-        or recipient and re-share it. A link is only as trustworthy as
-        whoever sent it — check the recipient, issuer and memo above before
-        paying.
+        Unsigned invoice links can be edited by anyone holding one and
+        re-shared. Signed links carry a signature you can verify with the
+        sender's secret above. Either way, check the recipient, issuer and
+        memo before paying.
       </p>
 
       <h3>Payments counted</h3>
@@ -140,7 +171,8 @@
 
 <footer>
   <p>Quaymark watches and proves. It never holds your money or your keys.</p>
-  <p class="hint">Demo runs on Stellar testnet. Testnet USDC has no value.</p>
+  <p class="hint">Demo invoices run on Stellar testnet (no value). Invoices you
+  create can target mainnet; the proof page always states which network it checked.</p>
 </footer>
 
 <script type="module" src="app.js"></script>

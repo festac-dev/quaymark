@@ -1,6 +1,6 @@
 {
   "name": "quaymark",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "description": "USDC invoice-proof links on Stellar",
   "main": "verify.mjs",
   "directories": {
@@ -9,7 +9,9 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test",
-    "seed": "node scripts/seed-testnet.mjs"
+    "seed": "node scripts/seed-testnet.mjs",
+    "bundle": "node scripts/make-deploy-bundle.mjs",
+    "live-check": "node scripts/live-check.mjs"
   },
   "keywords": [
     "stellar",

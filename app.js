@@ -1,12 +1,19 @@
 import {
   TESTNET_USDC_ISSUER,
+  NETWORKS,
   verifyInvoice,
   encodeInvoice,
   decodeInvoice,
   validateInvoice,
   issuerLabel,
   buildSep7Link,
+  signInvoice,
+  verifyInvoiceSignature,
+  signInvoiceEd25519,
+  verifyInvoiceEd25519,
+  buildProofReceipt,
 } from "./verify.mjs";
+import { qrDataUri } from "./qr.mjs";
 
 const $ = (id) => document.getElementById(id);
 const short = (addr) => `${String(addr).slice(0, 6)}…${String(addr).slice(-6)}`;
@@ -34,17 +41,25 @@ function invoiceLink(invoice) {
 // ---- Create form ----
 const form = $("createForm");
 form.elements.issuer.value = TESTNET_USDC_ISSUER;
-form.addEventListener("submit", (event) => {
+// Switching network swaps in that network's canonical USDC issuer, so a
+// mainnet invoice never silently carries the testnet issuer (the core
+// refuses that combination anyway — this just prevents the dead end).
+form.elements.network.addEventListener("change", () => {
+  form.elements.issuer.value = NETWORKS[form.elements.network.value].usdcIssuer;
+  $("netBadge").textContent = NETWORKS[form.elements.network.value].label;
+});
+form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = new FormData(form);
   const memo = String(data.get("memo") || "").trim();
   const checked = validateInvoice({
     id: memo,
     recipient: String(data.get("recipient") || "").trim(),
-    amount: Number(data.get("amount")),
+    amount: String(data.get("amount") || "").trim(), // exact string: Number() loses stroops on huge amounts
     assetCode: "USDC",
     issuer: String(data.get("issuer") || "").trim() || TESTNET_USDC_ISSUER,
     memo,
+    network: String(data.get("network") || "testnet"),
     note: String(data.get("note") || "").trim(),
   });
   const error = $("formError");
@@ -54,7 +69,22 @@ form.addEventListener("submit", (event) => {
     return;
   }
   error.hidden = true;
-  location.hash = `i=${encodeInvoice(checked.invoice)}`;
+  // Optional HMAC signing: the secret stays in this form, only the
+  // signature travels in the link. Share the secret with the payer
+  // out-of-band so they can verify the link was not edited.
+  const secret = String(data.get("signSecret") || "");
+  const signKey = String(data.get("signKey") || "").trim();
+  try {
+    let invoice = checked.invoice;
+    if (secret) invoice = await signInvoice(invoice, secret);
+    if (signKey) invoice = await signInvoiceEd25519(invoice, signKey);
+    form.elements.signKey.value = "";
+    form.elements.signSecret.value = "";
+    location.hash = `i=${encodeInvoice(invoice)}`;
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
 });
 
 // ---- Demo list ----
@@ -89,6 +119,7 @@ async function loadDemo() {
 
 // ---- Proof page ----
 let currentInvoice = null;
+let lastResult = null;
 
 function copyButton(label, value) {
   const btn = el("button", "copy-btn", label);
@@ -124,6 +155,25 @@ function renderPayerPanel(invoice) {
   const sep7 = el("a", "sep7-link", "Open in a Stellar wallet (SEP-7)");
   sep7.href = buildSep7Link(invoice);
   panel.append(sep7);
+  // QR of the same SEP-7 link, generated locally in the page (vendored
+  // encoder, no network): scan with a Stellar wallet to pre-fill payment.
+  try {
+    const figure = el("figure", "qr-figure");
+    const img = document.createElement("img");
+    img.src = qrDataUri(buildSep7Link(invoice), { size: 220 });
+    img.alt = "QR code encoding the SEP-7 payment link for this invoice";
+    img.width = 220;
+    img.height = 220;
+    figure.append(
+      img,
+      el("figcaption", "hint", "Scan with a Stellar wallet — amount, issuer and memo are pre-filled."),
+    );
+    panel.append(figure);
+  } catch {
+    panel.append(el("p", "hint", "QR code unavailable for this link; use the copy fields above."));
+  }
+  if (invoice.sigEd) panel.append(edSignaturePanel(invoice));
+  if (invoice.sig) panel.append(signaturePanel(invoice));
   panel.append(
     el(
       "p",
@@ -132,6 +182,67 @@ function renderPayerPanel(invoice) {
         "match your payment. Part-payments add up; re-check after paying.",
     ),
   );
+}
+
+// Signed-link check: the payer enters the shared secret the creator
+// gave them out-of-band. Until it verifies, the page says so plainly —
+// a signature nobody checked is decoration, not proof.
+function signaturePanel(invoice) {
+  const box = el("div", "sig-box");
+  const status = el(
+    "p", "hint",
+    "This link is signed. Enter the secret the sender gave you to verify " +
+      "the amount, recipient, issuer and memo were not edited.",
+  );
+  const input = document.createElement("input");
+  input.type = "password";
+  input.placeholder = "Shared signing secret";
+  input.autocomplete = "off";
+  const btn = el("button", "copy-btn", "Verify signature");
+  btn.type = "button";
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      const ok = await verifyInvoiceSignature(invoice, input.value);
+      status.textContent = ok
+        ? "Signature verified: this invoice is exactly as the signer made it."
+        : "Signature does NOT match. Do not pay from this link — ask the sender for a fresh one.";
+      box.className = ok ? "sig-box sig-ok" : "sig-box sig-bad";
+    } catch (err) {
+      status.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  const row = el("div", "sig-row");
+  row.append(input, btn);
+  box.append(el("strong", null, "Signed invoice link"), status, row);
+  return box;
+}
+
+// Ed25519-signed link: verification needs no secret — the signer's public
+// address is in the link — so it runs automatically and says plainly
+// whether this invoice is exactly as that account signed it.
+function edSignaturePanel(invoice) {
+  const box = el("div", "sig-box");
+  const status = el("p", "hint", "Verifying signature…");
+  box.append(
+    el("strong", null, "Signed by a Stellar account"),
+    el("p", "hint", `Signer: ${invoice.signer}`),
+    status,
+  );
+  verifyInvoiceEd25519(invoice).then((ok) => {
+    status.textContent = ok
+      ? "Signature verified: amount, recipient, issuer, memo and network " +
+        "are exactly as this account signed them. Check the signer is " +
+        "who you expect before paying."
+      : "Signature does NOT match. Do not pay from this link — ask the " +
+        "sender for a fresh one.";
+    box.className = ok ? "sig-box sig-ok" : "sig-box sig-bad";
+  }).catch(() => {
+    status.textContent = "Signature could not be checked in this browser.";
+  });
+  return box;
 }
 
 async function renderProof(invoice) {
@@ -145,6 +256,11 @@ async function renderProof(invoice) {
   $("pRecipient").textContent = invoice.recipient;
   $("pIssuer").textContent = `${invoice.issuer} (${issuerLabel(invoice.issuer)})`;
   $("pMemo").textContent = invoice.memo;
+  $("netBadge").textContent = NETWORKS[invoice.network].label;
+  $("pNetwork").textContent =
+    invoice.network === "mainnet"
+      ? "Stellar mainnet — real funds"
+      : "Stellar testnet — test funds, no value";
   renderPayerPanel(invoice);
   await check();
 }
@@ -158,6 +274,7 @@ async function check() {
   $("recheck").disabled = true;
   try {
     const result = await verifyInvoice(currentInvoice);
+    lastResult = result;
     stamp.textContent = STATUS_LABEL[result.status];
     stamp.className = `stamp ${result.status}`;
     $("pReceived").textContent = `${fmt(result.received)} ${code}`;
@@ -199,7 +316,7 @@ async function check() {
           el("span", "hint", new Date(p.createdAt).toLocaleString()),
         );
         const link = el("a", null, "View transaction");
-        link.href = `https://stellar.expert/explorer/testnet/tx/${p.hash}`;
+        link.href = `${NETWORKS[currentInvoice.network].explorer}/tx/${p.hash}`;
         link.target = "_blank";
         link.rel = "noreferrer";
         li.append(left, link);
@@ -207,8 +324,15 @@ async function check() {
       }),
     );
     $("pNone").hidden = result.counted.length > 0;
+    $("pNone").textContent =
+      `No matching payment on ${result.network} yet. Pay the address above ` +
+      "with the exact memo, then re-check.";
     $("pChecked").textContent =
-      `Checked against Horizon testnet at ${new Date(result.checkedAt).toLocaleTimeString()}. ` +
+      `Checked against Horizon ${result.network} at ${new Date(result.checkedAt).toLocaleTimeString()} ` +
+      `(${result.paymentsChecked} payments across ${result.pagesChecked} page${result.pagesChecked === 1 ? "" : "s"}). ` +
+      (result.truncated
+        ? "This account has more payment history than was read, so an older payment may be missed — treat \"unpaid\" with care. "
+        : "") +
       `Anyone with this link sees the same proof.`;
   } catch (err) {
     stamp.textContent = "Check failed";
@@ -220,6 +344,21 @@ async function check() {
 }
 
 $("recheck").addEventListener("click", check);
+const receiptBtn = document.createElement("button");
+receiptBtn.type = "button";
+receiptBtn.textContent = "Download proof receipt (JSON)";
+receiptBtn.addEventListener("click", () => {
+  if (!currentInvoice || !lastResult) return;
+  const receipt = buildProofReceipt(currentInvoice, lastResult);
+  const url = URL.createObjectURL(new Blob(
+    [JSON.stringify(receipt, null, 2)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `quaymark-receipt-${currentInvoice.id}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+$("copyLink").after(receiptBtn);
 $("copyLink").addEventListener("click", async () => {
   await navigator.clipboard.writeText(location.href);
   $("copyLink").textContent = "Copied";

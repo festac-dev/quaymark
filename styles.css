@@ -63,12 +63,12 @@ h1 {
 .card h2 { margin-top: 0; font-family: Georgia, serif; font-size: 1.5rem; }
 label { display: block; font-weight: 600; font-size: .92rem; margin-bottom: 14px; }
 .optional { color: var(--muted); font-weight: 400; }
-input {
+input, select {
   display: block; width: 100%; margin-top: 6px; padding: 11px 12px;
   border: 1px solid var(--line); border-radius: 10px; background: #fff;
   font: inherit; font-size: .98rem; color: var(--ink);
 }
-input:focus { outline: 2px solid var(--teal); outline-offset: 1px; border-color: transparent; }
+input:focus, select:focus { outline: 2px solid var(--teal); outline-offset: 1px; border-color: transparent; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 details { margin-bottom: 14px; }
 summary { cursor: pointer; font-weight: 600; font-size: .92rem; }
@@ -157,3 +157,12 @@ footer p { margin: 0; }
 }
 .copy-btn { padding: 6px 14px; font-size: .85rem; white-space: nowrap; }
 .sep7-link { font-weight: 700; color: var(--teal-dark); }
+
+.qr-figure { margin: 10px 0 4px; display: grid; justify-items: center; gap: 6px; }
+.qr-figure img { border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.qr-figure figcaption { text-align: center; }
+.sig-box { border: 1px dashed var(--line); border-radius: 12px; padding: 12px 14px; background: #fff; }
+.sig-box.sig-ok { border-color: #14632f; background: #eef7f0; }
+.sig-box.sig-bad { border-color: var(--coral); background: #fde3da; }
+.sig-row { display: flex; gap: 10px; align-items: center; }
+.sig-row input { margin-top: 0; }

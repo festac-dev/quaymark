@@ -85,7 +85,7 @@ d.text((64, 230), "Send one link.", font=font(76, True, serif=True), fill=INK)
 d.text((64, 318), "It proves itself paid.", font=font(76, True, serif=True), fill=INK)
 bullets(d, ["Invoice links that check Horizon themselves and stamp paid,",
             "part-paid, overpaid — or wrong issuer."], y=440, size=29)
-d.text((64, 580), "Stellar Hacks: Full Orbit  ·  Festus Joseph  ·  testnet demo, honestly labelled",
+d.text((64, 580), "Stellar Hacks: Full Orbit  ·  Festus Joseph  ·  testnet demo + mainnet mode, honestly labelled",
        font=font(20), fill=MUTED)
 slides.append(img)
 
@@ -165,8 +165,10 @@ bullets(d, ["+ Integer-stroop accounting (BigInt). No float epsilon.",
             "    addresses, memo length. Bad link, plain error page.",
             "+ Memo-ID/hash memos never count. Failed txs never count.",
             "+ Path payments counted by what was delivered.",
-            "+ 26 tests: stroop boundaries, checksum corruption,",
-            "    memo types, fake-Horizon fetch, SEP-7 fields."], y=y + 4, size=25)
+            "+ Network inside the signed payload: mainnet invoices",
+            "    check Horizon mainnet only; cross-network issuers refused.",
+            "+ 41 tests: stroops, checksums, pagination, signing, QR,",
+            "    mainnet routing, Horizon retry/backoff."], y=y + 4, size=25)
 footer(d, 8); slides.append(img)
 
 # 9 Honest limits
@@ -174,11 +176,13 @@ img, d, y = base("Honest limits", "What Quaymark does not claim")
 bullets(d, ["! Demo settles in stand-in testnet USDC we control —",
             "    canonical testnet USDC only comes from Circle's",
             "    browser faucet. Labelled on every proof page.",
-            "! Invoice links are unsigned: only as trustworthy as",
-            "    whoever sent them. Signed links are next.",
-            "Text memos only; latest 100 payments per account;",
-            "classic + path payments, no Soroban transfers yet.",
-            "Mainnet is a config switch, deliberately not flipped."], y=y + 4, size=25)
+            "! Unsigned links are editable; optional HMAC signing",
+            "    (symmetric) detects edits, incl. network flips.",
+            "Text memos only; 1,000-payment read bound, truncation",
+            "    surfaced. Classic + path payments, no Soroban yet.",
+            "Mainnet verified read-only vs a real USDC payment;",
+            "    no invoice paid through Quaymark on mainnet yet,",
+            "    and the live site redeploy is still pending."], y=y + 4, size=25)
 footer(d, 9); slides.append(img)
 
 # 10 Close
@@ -186,7 +190,7 @@ img, d, y = base("Try it", "Open a demo invoice. Watch it check.")
 bullets(d, ["Live: quaymark.eyechainlabs.cv",
             "Mirror: quaymark.vercel.app",
             "Code: github.com/festac-dev/quaymark",
-            "Run it: npm install && npm start   ·   npm test (26 tests)",
+            "Run it: npm install && npm start   ·   npm test (41 tests)",
             "+ No custody, no account, no “trust me.”"], y=y + 16, size=28)
 d.text((64, 600), "Quaymark watches and proves. It never holds your money or your keys.",
        font=font(23, True, serif=True), fill=TEAL)

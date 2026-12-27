@@ -31,7 +31,38 @@ invoice. It gets called out on the proof page instead.
 - Addresses are checksum-validated (StrKey), so a typo'd recipient or
   issuer is rejected instead of creating an unpayable invoice.
 - The proof page tells the payer exactly how to pay: copyable recipient,
-  amount, issuer and memo, plus a SEP-7 `web+stellar:pay` wallet link.
+  amount, issuer and memo, a SEP-7 `web+stellar:pay` wallet link, and a
+  QR code of that link generated locally in the page (vendored encoder,
+  no network, no QR API seeing your invoice).
+- Payment history is paged: the check follows Horizon's cursor beyond
+  the first 100 payments (up to 1,000), and says so plainly if an
+  account's history is longer than what was read.
+- Links can be HMAC-signed with a shared secret (optional). The payer
+  enters the secret on the proof page to verify amount, recipient,
+  issuer and memo were not edited after signing.
+- Stronger: **Ed25519-signed with the creator's Stellar key** (optional).
+  Stellar account keys are Ed25519 keys, so the link carries the
+  creator's public G… address and a signature any payer verifies
+  automatically on the proof page — no shared secret, and it proves the
+  invoice came from whoever controls that account. Pure-JS verification
+  (extended coordinates, ~10ms) cross-checked against stellar-sdk and
+  WebCrypto in tests. The secret key is used in-page only, never sent
+  or stored, and the field clears after signing.
+- **Proof receipts**: download a JSON snapshot of a check (invoice,
+  verdict, counted/flagged transaction hashes, Horizon, timestamp).
+  `verifyProofReceipt` re-derives the verdict offline so edited totals
+  are caught; hashes can be re-checked on Horizon/explorer. The receipt
+  says plainly it does not prove payment by itself.
+- **Mainnet mode**: the network (testnet/mainnet) is part of the
+  invoice and the signed payload, so a mainnet invoice is only ever
+  checked against Horizon mainnet with the canonical mainnet USDC
+  issuer; cross-network canonical issuers are refused outright, and
+  SEP-7 links carry the network passphrase so a wallet cannot silently
+  pay on the wrong network. Pre-network links decode as testnet and
+  their signatures still verify.
+- Horizon reads time out and retry 429/502/503/504 with capped
+  backoff (Retry-After honoured), so a rate-limited public Horizon
+  does not fail the proof check.
 
 Quaymark never holds funds or keys. Payments move wallet to wallet. The
 invoice itself lives inside the link, so there is no account and no
@@ -42,7 +73,9 @@ database to run.
 ```bash
 npm install
 npm start          # http://localhost:4173
-npm test           # 26 verification logic tests
+npm test           # 50 tests: verification, pagination, HMAC+Ed25519 signing, receipts, QR, mainnet, retries
+npm run live-check # opt-in network check: demo vs testnet + real mainnet USDC proof
+npm run bundle     # build the exact deploy folder (see DEPLOY.md)
 npm run seed       # optional: fresh testnet demo data
 ```
 
@@ -63,11 +96,16 @@ control, and the proof page says so. The wrong-issuer invoice was paid
 with look-alike USDC from a second issuer, on purpose, to show the check
 catching it.
 
-Invoices you create in the form default to the canonical testnet issuer.
-Point the issuer field at mainnet USDC
-(`GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN`) and Horizon
-mainnet, and the same code verifies real payments. That switch is
-deliberately not flipped in this build.
+Invoices you create default to testnet with the canonical testnet
+issuer. Switch the form's network to mainnet and the issuer defaults
+to canonical mainnet USDC
+(`GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN`), checked
+against Horizon mainnet. This was verified live read-only on
+2026-12-27: `node scripts/live-check.mjs` discovered a real mainnet
+USDC text-memo payment and settled an invoice around it (overpaid,
+because that exchange memo had been paid repeatedly — the counted
+transaction was verified). No funds were spent and no key held.
+Mainnet invoices are real-money invoices; the proof page says so.
 
 ## How verification works
 
@@ -82,19 +120,29 @@ deliberately not flipped in this build.
 
 ## Limits, stated plainly
 
-- **Invoice links are unsigned.** Anyone holding a link could edit the
-  amount or recipient and re-share it. A link is only as trustworthy as
-  whoever sent it, so send it through a channel the payer trusts and
-  check the recipient, issuer and memo on the proof page before paying.
-  Issuer-signed links are the natural next step.
+- **Unsigned invoice links can be edited** by anyone holding one and
+  re-shared. An unsigned link is only as trustworthy as whoever sent
+  it. Signing (above) fixes tampering when creator and payer share a
+  secret out-of-band; it is symmetric, so it proves "unchanged since
+  someone who knew the secret made it", not identity, and a weak
+  secret can be brute-forced offline against the signature in the
+  link (PBKDF2 slows that down; use a long random secret). Ed25519
+  Stellar-key signing (above) is the asymmetric option: it proves
+  account control, but only sign on a device/page you trust, since
+  the secret key is typed into the page.
 - Memo matching is text-memo based. Muxed addresses and memo IDs are the
   natural next step for platforms with one receiving account.
-- The proof page reads the most recent 100 payments for the account.
-  Fine for a freelancer, not yet for a busy platform account.
+- The proof page reads up to 1,000 payments for the account (10 pages
+  of 100, following Horizon's cursor). Busier platform accounts need
+  the Enterprise Proof API's indexed/polling design, not a browser tab.
+  If history is truncated, the proof page says so.
 - It verifies classic Stellar payments and path payments. Soroban
   contract transfers are out of scope for this build.
-- This build runs on testnet. Mainnet is a config switch (issuer +
-  Horizon URL), deliberately not flipped here.
+- The demo runs on testnet; created invoices can target mainnet
+  (above). Public Horizon mainnet rate-limits hard — a busy recipient
+  may need re-checks, and the 1,000-payment read bound applies there
+  too. No mainnet invoice has been paid *through* Quaymark yet; the
+  live proof is read-only verification of a real payment, not usage.
 
 ## Screenshots and demo
 
@@ -111,6 +159,12 @@ testnet data. `quaymark-demo.mp4` is a short narrated walkthrough
 - App: https://quaymark.eyechainlabs.cv (also https://quaymark.vercel.app)
 - The five demo invoices on the home page check live Stellar testnet
   payments through Horizon.
+- **Live build is v0.5.0 (redeployed 2026-12-27):** both domains serve
+  the build described above — payer panel/QR, HMAC + Ed25519 signing,
+  proof receipts, payment pagination and mainnet mode — verified with
+  `live-check --site` (5 demo states + mainnet proof, PASS).
+  `DEPLOY.md` has the exact bundle + deploy + verify steps; the
+  bundle builder ships an 8-file public allowlist only.
 
 Demo transaction hashes (Stellar testnet):
 

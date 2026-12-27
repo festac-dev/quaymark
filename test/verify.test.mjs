@@ -28,6 +28,7 @@ const invoice = {
   assetCode: "USDC",
   issuer: TESTNET_USDC_ISSUER,
   memo: "QM-TEST-001",
+  network: "testnet",
 };
 const pay = (over = {}) => ({
   hash: "abc",
@@ -85,7 +86,8 @@ test("failed transactions are ignored", () => {
   assert.equal(classifyInvoice(invoice, [pay({ successful: false })]).status, "unpaid");
 });
 test("invoice link round-trips", () => {
-  assert.deepEqual(decodeInvoice(encodeInvoice(invoice)), invoice);
+  // amount normalises to an exact decimal string (see exact-amount.test.mjs)
+  assert.deepEqual(decodeInvoice(encodeInvoice(invoice)), { ...invoice, amount: "25" });
 });
 test("paid plus wrong-issuer keeps paid status and flag", () => {
   const r = classifyInvoice(invoice, [pay(), pay({ issuer: LOOKALIKE, amount: 25 })]);
@@ -180,7 +182,7 @@ test("non-USDC asset code is kept, not relabelled", () => {
 });
 test("unicode note round-trips", () => {
   const inv = { ...invoice, note: "Design — première étape 🎨" };
-  assert.deepEqual(decodeInvoice(encodeInvoice(inv)), inv);
+  assert.deepEqual(decodeInvoice(encodeInvoice(inv)), { ...inv, amount: "25" });
 });
 
 // ---- Issuer labels (audit #5) ----
@@ -293,4 +295,298 @@ test("SEP-7 link carries destination, amount, asset, issuer, memo", () => {
   assert.equal(params.get("asset_issuer"), TESTNET_USDC_ISSUER);
   assert.equal(params.get("memo"), "QM-TEST-001");
   assert.equal(params.get("memo_type"), "MEMO_TEXT");
+});
+
+// ---- Pagination beyond 100 payments ----
+import { fetchPaymentsDetailed, signInvoice, verifyInvoiceSignature, canonicalInvoicePayload } from "../verify.mjs";
+import { qrModules, qrSvg, qrDataUri } from "../qr.mjs";
+
+const page = (records, next) => ({
+  status: 200, ok: true,
+  json: async () => ({ _embedded: { records }, _links: next ? { next: { href: next } } : {} }),
+});
+test("pagination follows next cursor past the first 100 and dedupes overlap", async () => {
+  const first = Array.from({ length: 100 }, (_, i) =>
+    horizonRecord({ id: `op${i}`, transaction_hash: `h${i}` }));
+  // Page 2 repeats op99 (overlap while new payments land) and carries the
+  // invoice payment, which the old 100-payment read would never have seen.
+  const second = [horizonRecord({ id: "op99", transaction_hash: "h99" }), horizonRecord({ id: "op100" })];
+  const urls = [];
+  const fakeFetch = async (url) => {
+    urls.push(url);
+    return urls.length === 1
+      ? page(first, "https://horizon-testnet.stellar.org/accounts/x/payments?cursor=abc&limit=100&order=desc&join=transactions")
+      : page(second, null);
+  };
+  const r = await fetchPaymentsDetailed(RECIPIENT, { fetchImpl: fakeFetch });
+  assert.equal(r.pages, 2);
+  assert.equal(r.truncated, false);
+  assert.equal(r.payments.length, 101); // 100 + 1 new, overlap removed
+  assert.equal(classifyInvoice(invoice, r.payments).status, "overpaid"); // all match memo
+});
+test("pagination stops at page budget and reports truncated", async () => {
+  let n = 0;
+  const fakeFetch = async () =>
+    page([horizonRecord({ id: `op${n++}` })],
+      `https://horizon-testnet.stellar.org/accounts/x/payments?cursor=${n}`);
+  const r = await fetchPaymentsDetailed(RECIPIENT, { fetchImpl: fakeFetch, maxPages: 3 });
+  assert.equal(r.pages, 3);
+  assert.equal(r.truncated, true);
+});
+test("pagination never follows an off-origin next link", async () => {
+  const fakeFetch = async () =>
+    page([horizonRecord({ id: "op1" })], "https://evil.example/payments?cursor=1");
+  const r = await fetchPaymentsDetailed(RECIPIENT, { fetchImpl: fakeFetch });
+  assert.equal(r.pages, 1);
+  assert.equal(r.payments.length, 1);
+});
+
+// ---- Signed invoice links (HMAC) ----
+test("signed link round-trips and verifies with the shared secret", async () => {
+  const signed = await signInvoice(invoice, "correct horse battery staple 42");
+  assert.match(signed.sig, /^[0-9a-f]{64}$/);
+  const decoded = decodeInvoice(encodeInvoice(signed));
+  assert.equal(decoded.sig, signed.sig);
+  assert.equal(await verifyInvoiceSignature(decoded, "correct horse battery staple 42"), true);
+});
+test("editing a signed invoice breaks the signature", async () => {
+  const signed = await signInvoice(invoice, "correct horse battery staple 42");
+  for (const tamper of [
+    { amount: 1 }, { recipient: PAYER }, { issuer: LOOKALIKE },
+    { memo: "OTHER" }, { note: "pay me instead" },
+  ]) {
+    assert.equal(
+      await verifyInvoiceSignature({ ...signed, ...tamper }, "correct horse battery staple 42"),
+      false, JSON.stringify(tamper));
+  }
+  assert.equal(await verifyInvoiceSignature(signed, "wrong secret entirely"), false);
+  assert.equal(await verifyInvoiceSignature(invoice, "correct horse battery staple 42"), false);
+});
+test("short secrets refused, malformed sig rejected not dropped", async () => {
+  await assert.rejects(() => signInvoice(invoice, "short"), /at least 12/);
+  assert.equal(validateInvoice({ ...invoice, sig: "zz" }).ok, false);
+  assert.equal(validateInvoice({ ...invoice, sig: "a".repeat(63) }).ok, false);
+  // Canonical payload is amount-exact: 25 vs 25.0000001 differ.
+  assert.notEqual(
+    canonicalInvoicePayload(invoice),
+    canonicalInvoicePayload({ ...invoice, amount: 25.0000001 }));
+});
+
+// ---- QR code (local, vendored encoder) ----
+test("QR encodes the SEP-7 link deterministically with finder patterns", () => {
+  const link = buildSep7Link(invoice);
+  const rows = qrModules(link);
+  assert.ok(rows.length >= 45 && rows.length <= 177); // version >= ~8 for this payload
+  assert.equal(rows.length, rows[0].length);
+  // Finder pattern: solid 7x7 border at top-left corner.
+  assert.equal(rows[0].slice(0, 7), "1111111");
+  assert.equal(rows[6].slice(0, 7), "1111111");
+  assert.equal(rows[1][0] + rows[1][6], "11");
+  assert.deepEqual(qrModules(link), rows); // deterministic
+  const svg = qrSvg(link);
+  assert.match(svg, /^<svg /);
+  assert.match(svg, /viewBox=/);
+  assert.ok(qrDataUri(link).startsWith("data:image/svg+xml;utf8,"));
+});
+test("QR rejects empty, non-ASCII and oversized payloads", () => {
+  assert.throws(() => qrModules(""), /Nothing to encode/);
+  assert.throws(() => qrModules("pay €25"), /ASCII/);
+  assert.throws(() => qrModules("x".repeat(5000)), /too long/);
+});
+
+
+// ---- Mainnet mode + Horizon resilience (2026-12-27 second upgrade) ----
+import { verifyInvoice, NETWORKS } from "../verify.mjs";
+
+test("network defaults to testnet for pre-network links, rejects unknown", () => {
+  const { network: _drop, ...legacy } = invoice;
+  assert.equal(validateInvoice(legacy).invoice.network, "testnet");
+  const legacyLink = Buffer.from(JSON.stringify(legacy)).toString("base64url");
+  assert.equal(decodeInvoice(legacyLink).network, "testnet");
+  assert.equal(validateInvoice({ ...invoice, network: "futurenet" }).ok, false);
+  assert.equal(validateInvoice({ ...invoice, network: 7 }).ok, false);
+});
+
+test("cross-network canonical issuers are refused, custom allowed", () => {
+  const mainnet = { ...invoice, network: "mainnet", issuer: MAINNET_USDC_ISSUER };
+  assert.equal(validateInvoice(mainnet).ok, true);
+  assert.equal(validateInvoice({ ...mainnet, issuer: TESTNET_USDC_ISSUER }).ok, false);
+  assert.equal(validateInvoice({ ...mainnet, issuer: DEMO_USDC_ISSUER }).ok, false);
+  assert.equal(validateInvoice({ ...invoice, issuer: MAINNET_USDC_ISSUER }).ok, false);
+  assert.equal(validateInvoice({ ...mainnet, issuer: LOOKALIKE }).ok, true);
+});
+
+test("mainnet invoice is checked against mainnet Horizon only", async () => {
+  const urls = [];
+  const fakeFetch = async (url) => {
+    urls.push(url);
+    return { status: 200, ok: true, json: async () => ({
+      _embedded: { records: [horizonRecord({ asset_issuer: MAINNET_USDC_ISSUER })] },
+      _links: {},
+    }) };
+  };
+  const mainnet = { ...invoice, network: "mainnet", issuer: MAINNET_USDC_ISSUER };
+  const r = await verifyInvoice(mainnet, { fetchImpl: fakeFetch });
+  assert.equal(r.status, "paid");
+  assert.equal(r.network, "mainnet");
+  assert.ok(urls[0].startsWith(NETWORKS.mainnet.horizon + "/accounts/"));
+  const t = await verifyInvoice(invoice, { fetchImpl: fakeFetch });
+  assert.ok(urls[1].startsWith(NETWORKS.testnet.horizon + "/accounts/"));
+  assert.equal(t.status, "wrong-issuer"); // mainnet-issuer payment, testnet invoice
+});
+
+test("SEP-7 link names the network passphrase", () => {
+  const t = new URLSearchParams(buildSep7Link(invoice).split("?")[1]);
+  assert.equal(t.get("network_passphrase"), NETWORKS.testnet.passphrase);
+  const m = new URLSearchParams(buildSep7Link(
+    { ...invoice, network: "mainnet", issuer: MAINNET_USDC_ISSUER }).split("?")[1]);
+  assert.equal(m.get("network_passphrase"), NETWORKS.mainnet.passphrase);
+});
+
+test("signed mainnet link: flipping network breaks the signature", async () => {
+  const secret = "a-long-random-secret-for-tests";
+  const mainnet = { ...invoice, network: "mainnet", issuer: MAINNET_USDC_ISSUER };
+  const signed = await signInvoice(mainnet, secret);
+  assert.equal(await verifyInvoiceSignature(signed, secret), true);
+  assert.equal(
+    await verifyInvoiceSignature({ ...signed, network: "testnet", issuer: TESTNET_USDC_ISSUER }, secret),
+    false);
+  // And a signed testnet (v1 payload) link flipped to mainnet fails too.
+  const signedTestnet = await signInvoice(invoice, secret);
+  assert.equal(await verifyInvoiceSignature(signedTestnet, secret), true);
+  assert.equal(
+    await verifyInvoiceSignature(
+      { ...signedTestnet, network: "mainnet", issuer: MAINNET_USDC_ISSUER }, secret),
+    false);
+});
+
+test("Horizon 429/503 are retried with backoff, then succeed", async () => {
+  let calls = 0; const sleeps = [];
+  const fakeFetch = async () => {
+    calls++;
+    if (calls === 1) return { status: 429, ok: false,
+      headers: { get: () => "1" }, json: async () => ({}) };
+    if (calls === 2) return { status: 503, ok: false,
+      headers: { get: () => null }, json: async () => ({}) };
+    return { status: 200, ok: true, json: async () => ({
+      _embedded: { records: [horizonRecord()] }, _links: {} }) };
+  };
+  const payments = await fetchPaymentsForAccount(RECIPIENT, {
+    fetchImpl: fakeFetch, sleepImpl: async (ms) => sleeps.push(ms) });
+  assert.equal(payments.length, 1);
+  assert.equal(calls, 3);
+  assert.ok(sleeps.includes(1000)); // Retry-After honoured
+});
+
+test("Horizon retries are bounded and 4xx answers are not retried", async () => {
+  let calls = 0;
+  const always429 = async () => { calls++; return { status: 429, ok: false,
+    headers: { get: () => null }, json: async () => ({}) }; };
+  await assert.rejects(() => fetchPaymentsForAccount(RECIPIENT, {
+    fetchImpl: always429, retries: 2, sleepImpl: async () => {} }), /429/);
+  assert.equal(calls, 3); // first try + 2 retries, then stop
+  calls = 0;
+  const bad400 = async () => { calls++; return { status: 400, ok: false,
+    headers: { get: () => null }, json: async () => ({}) }; };
+  await assert.rejects(() => fetchPaymentsForAccount(RECIPIENT, {
+    fetchImpl: bad400, sleepImpl: async () => {} }), /400/);
+  assert.equal(calls, 1);
+  // Network drops retry too.
+  calls = 0;
+  const flaky = async () => { calls++;
+    if (calls < 3) throw new TypeError("fetch failed");
+    return { status: 200, ok: true, json: async () => ({
+      _embedded: { records: [] }, _links: {} }) }; };
+  assert.deepEqual(await fetchPaymentsForAccount(RECIPIENT, {
+    fetchImpl: flaky, sleepImpl: async () => {} }), []);
+  assert.equal(calls, 3);
+});
+
+// ---- Ed25519 (Stellar-key) signing + receipts ----
+import {
+  signInvoiceEd25519, verifyInvoiceEd25519, stellarSecretToPublic,
+  ed25519Sign, ed25519Verify, ed25519PublicKey, canonicalEdPayload,
+  buildProofReceipt, verifyProofReceipt,
+} from "../verify.mjs";
+import { Keypair } from "@stellar/stellar-sdk";
+
+test("Ed25519 agrees with WebCrypto and stellar-sdk (independent oracles)", async () => {
+  const kp = Keypair.random();
+  const seed = new Uint8Array(kp.rawSecretKey());
+  const msg = new TextEncoder().encode("quaymark ed25519 oracle check");
+  // Our public key derivation == SDK's.
+  assert.deepEqual(Buffer.from(await ed25519PublicKey(seed)),
+    Buffer.from(kp.rawPublicKey()));
+  assert.equal(await stellarSecretToPublic(kp.secret()), kp.publicKey());
+  // Our signature verifies under the SDK; SDK signature verifies under ours.
+  const ourSig = await ed25519Sign(seed, msg);
+  assert.equal(kp.verify(Buffer.from(msg), Buffer.from(ourSig)), true);
+  assert.equal(await ed25519Verify(new Uint8Array(kp.rawPublicKey()), msg,
+    new Uint8Array(kp.sign(Buffer.from(msg)))), true);
+  // WebCrypto (platform implementation) verifies our signature too.
+  const wcKey = await crypto.subtle.importKey("raw", kp.rawPublicKey(),
+    { name: "Ed25519" }, false, ["verify"]);
+  assert.equal(await crypto.subtle.verify("Ed25519", wcKey, ourSig, msg), true);
+  // Wrong message / flipped signature byte fail everywhere.
+  assert.equal(await ed25519Verify(new Uint8Array(kp.rawPublicKey()),
+    new TextEncoder().encode("other"), ourSig), false);
+  const bad = Uint8Array.from(ourSig); bad[10] ^= 1;
+  assert.equal(await ed25519Verify(new Uint8Array(kp.rawPublicKey()), msg, bad), false);
+});
+
+test("Ed25519-signed invoice verifies with no secret; any edit breaks it", async () => {
+  const kp = Keypair.random();
+  const signed = await signInvoiceEd25519(invoice, kp.secret());
+  assert.equal(signed.signer, kp.publicKey());
+  assert.equal(await verifyInvoiceEd25519(signed), true);
+  // Round-trips through the link encoding.
+  assert.equal(await verifyInvoiceEd25519(decodeInvoice(encodeInvoice(signed))), true);
+  for (const edit of [
+    { amount: 1 }, { recipient: PAYER }, { memo: "QM-OTHER" },
+    { issuer: DEMO_USDC_ISSUER }, { note: "edited" }, { id: "QM-OTHER" },
+    { network: "mainnet", issuer: MAINNET_USDC_ISSUER },
+    { signer: PAYER },
+  ]) {
+    assert.equal(await verifyInvoiceEd25519({ ...signed, ...edit }), false,
+      `edit ${JSON.stringify(edit)} must break signature`);
+  }
+  // Unsigned invoice and bad secret keys.
+  assert.equal(await verifyInvoiceEd25519(invoice), false);
+  await assert.rejects(() => signInvoiceEd25519(invoice, "SXXXX"), /secret key/);
+  await assert.rejects(() => signInvoiceEd25519(invoice, kp.publicKey()), /secret key/);
+  assert.equal(await stellarSecretToPublic("not-a-key"), null);
+});
+
+test("malformed or half-present Ed25519 pair is rejected, not dropped", async () => {
+  const kp = Keypair.random();
+  const signed = await signInvoiceEd25519(invoice, kp.secret());
+  assert.equal(validateInvoice({ ...signed, sigEd: "short" }).ok, false);
+  assert.equal(validateInvoice({ ...invoice, signer: kp.publicKey() }).ok, false);
+  assert.equal(validateInvoice({ ...invoice, sigEd: signed.sigEd }).ok, false);
+  assert.equal(validateInvoice({ ...signed, signer: "GAAA" }).ok, false);
+  // Canonical payload names network + signer (transplant resistance).
+  const payload = JSON.parse(canonicalEdPayload(signed));
+  assert.equal(payload.v, 3);
+  assert.equal(payload.network, "testnet");
+  assert.equal(payload.signer, kp.publicKey());
+});
+
+test("proof receipt re-derives its verdict; edited totals are caught", () => {
+  const result = {
+    ...classifyInvoice(invoice, [pay(), pay({ hash: "def", amount: 5,
+      amountStroops: "50000000" })]),
+    network: "testnet", horizon: "https://horizon-testnet.stellar.org",
+    checkedAt: "2026-12-27T00:00:00.000Z", truncated: false, paymentsChecked: 2,
+  };
+  const receipt = buildProofReceipt(invoice, result);
+  assert.equal(receipt.status, "overpaid");
+  assert.deepEqual(verifyProofReceipt(receipt),
+    { ok: true, status: "overpaid", flags: [] });
+  assert.equal(verifyProofReceipt({ ...receipt, status: "paid" }).ok, false);
+  assert.equal(verifyProofReceipt(
+    { ...receipt, receivedStroops: "250000000" }).ok, false);
+  const shrunk = { ...receipt, counted: receipt.counted.slice(0, 1) };
+  assert.equal(verifyProofReceipt(shrunk).ok, false);
+  assert.equal(verifyProofReceipt({ kind: "nope" }).ok, false);
+  assert.equal(verifyProofReceipt(null).ok, false);
 });

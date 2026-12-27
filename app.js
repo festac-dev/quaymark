@@ -12,12 +12,24 @@ import {
   signInvoiceEd25519,
   verifyInvoiceEd25519,
   buildProofReceipt,
+  verifyProofReceipt,
+  fetchRecipientReadiness,
+  buildShareMessage,
+  formatStroops,
+  parseStroops,
+  recordLocalEvent,
+  emptyLocalStats,
 } from "./verify.mjs";
 import { qrDataUri } from "./qr.mjs";
 
 const $ = (id) => document.getElementById(id);
 const short = (addr) => `${String(addr).slice(0, 6)}…${String(addr).slice(-6)}`;
-const fmt = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 7 });
+// Exact formatting only: amounts never pass through Number for display,
+// so huge invoices render to the stroop.
+const fmt = (decimal) => {
+  const stroops = parseStroops(String(decimal));
+  return stroops === null ? String(decimal) : formatStroops(stroops);
+};
 
 const STATUS_LABEL = {
   paid: "Paid",
@@ -37,6 +49,59 @@ function el(tag, className, text) {
 function invoiceLink(invoice) {
   return `${location.pathname}#i=${encodeInvoice(invoice)}`;
 }
+
+// ---- Privacy-safe local counters (counts only, this browser) ----
+const STATS_KEY = "quaymark-local-stats-v1";
+function loadStats() {
+  try { return JSON.parse(localStorage.getItem(STATS_KEY)) || emptyLocalStats(); }
+  catch { return emptyLocalStats(); }
+}
+function recordEvent(event, detail = {}) {
+  try {
+    const next = recordLocalEvent(loadStats(), event,
+      { ...detail, day: new Date().toISOString().slice(0, 10) });
+    localStorage.setItem(STATS_KEY, JSON.stringify(next));
+    renderStats(next);
+  } catch { /* counters are best-effort, never block the invoice */ }
+}
+function renderStats(stats = loadStats()) {
+  const node = $("localStats");
+  if (!node) return;
+  const e = stats.events || {};
+  node.textContent =
+    `Invoices created here: ${e["invoice-created"] || 0} · ` +
+    `Proof checks here: ${e["proof-checked"] || 0} · ` +
+    `Receipts downloaded: ${e["receipt-downloaded"] || 0}` +
+    (stats.lastDay ? ` · Last used ${stats.lastDay}` : "");
+}
+$("statsExport")?.addEventListener("click", () => {
+  const url = URL.createObjectURL(new Blob(
+    [JSON.stringify(loadStats(), null, 2)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = "quaymark-local-counters.json"; a.click();
+  URL.revokeObjectURL(url);
+});
+$("statsClear")?.addEventListener("click", () => {
+  try { localStorage.removeItem(STATS_KEY); } catch {}
+  renderStats(emptyLocalStats());
+});
+renderStats();
+
+// ---- Receipt verifier (offline re-derivation) ----
+$("receiptVerifyBtn")?.addEventListener("click", () => {
+  const out = $("receiptResult");
+  try {
+    const receipt = JSON.parse($("receiptInput").value);
+    const verdict = verifyProofReceipt(receipt);
+    out.textContent = verdict.ok
+      ? `Receipt is internally consistent: status "${verdict.status}", ` +
+        `${(receipt.counted || []).length} counted payment(s). ` +
+        "Re-check those hashes on Horizon to prove payment itself."
+      : `Receipt rejected: ${verdict.error}`;
+  } catch {
+    out.textContent = "That is not valid JSON. Paste the whole receipt file.";
+  }
+});
 
 // ---- Create form ----
 const form = $("createForm");
@@ -61,6 +126,7 @@ form.addEventListener("submit", async (event) => {
     memo,
     network: String(data.get("network") || "testnet"),
     note: String(data.get("note") || "").trim(),
+    due: String(data.get("due") || "").trim() || undefined,
   });
   const error = $("formError");
   if (!checked.ok) {
@@ -80,6 +146,7 @@ form.addEventListener("submit", async (event) => {
     if (signKey) invoice = await signInvoiceEd25519(invoice, signKey);
     form.elements.signKey.value = "";
     form.elements.signSecret.value = "";
+    recordEvent("invoice-created", { network: invoice.network });
     location.hash = `i=${encodeInvoice(invoice)}`;
   } catch (err) {
     error.textContent = err.message;
@@ -87,10 +154,37 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
+// Readiness preflight: confirm the recipient account exists on the
+// chosen network and can actually receive this asset/issuer, before a
+// payer discovers otherwise in their wallet.
+$("readinessBtn")?.addEventListener("click", async () => {
+  const out = $("readinessResult");
+  const data = new FormData(form);
+  const checked = validateInvoice({
+    id: String(data.get("memo") || "READINESS").trim() || "READINESS",
+    recipient: String(data.get("recipient") || "").trim(),
+    amount: String(data.get("amount") || "").trim() || "1",
+    assetCode: "USDC",
+    issuer: String(data.get("issuer") || "").trim() || TESTNET_USDC_ISSUER,
+    memo: String(data.get("memo") || "READINESS").trim() || "READINESS",
+    network: String(data.get("network") || "testnet"),
+  });
+  if (!checked.ok) { out.textContent = checked.error; return; }
+  out.textContent = "Checking Horizon…";
+  try {
+    const r = await fetchRecipientReadiness(checked.invoice);
+    out.textContent = (r.ready ? "Ready. " : "Not ready yet. ") + r.message;
+  } catch (err) {
+    out.textContent = `Could not reach Horizon (${err.message}). Try again.`;
+  }
+});
+
 // ---- Demo list ----
 async function loadDemo() {
   try {
-    const demo = await (await fetch("demo.json")).json();
+    const res = await fetch("demo.json");
+    if (!res.ok) throw new Error(`demo.json ${res.status}`);
+    const demo = await res.json();
     const list = $("demoList");
     list.replaceChildren(
       ...demo.invoices.map((inv) => {
@@ -261,8 +355,27 @@ async function renderProof(invoice) {
     invoice.network === "mainnet"
       ? "Stellar mainnet — real funds"
       : "Stellar testnet — test funds, no value";
+  $("pDueRow").hidden = !invoice.due;
+  $("pDue").textContent = invoice.due || "";
   renderPayerPanel(invoice);
+  checkReadiness(invoice);
   await check();
+}
+
+async function checkReadiness(invoice) {
+  const box = $("pReadiness");
+  box.hidden = false;
+  box.className = "readiness";
+  box.textContent = "Checking whether the recipient can receive this asset…";
+  try {
+    const r = await fetchRecipientReadiness(invoice);
+    if (currentInvoice !== invoice) return; // navigated away meanwhile
+    box.className = r.ready ? "readiness" : "readiness not-ready";
+    box.textContent = (r.ready ? "Recipient ready. " : "Recipient not ready. ") + r.message;
+  } catch {
+    if (currentInvoice !== invoice) return;
+    box.textContent = "Recipient readiness could not be checked (Horizon unreachable).";
+  }
 }
 
 async function check() {
@@ -275,23 +388,25 @@ async function check() {
   try {
     const result = await verifyInvoice(currentInvoice);
     lastResult = result;
-    stamp.textContent = STATUS_LABEL[result.status];
+    stamp.textContent = STATUS_LABEL[result.status] + (result.overdue ? " · Overdue" : "");
+    recordEvent("proof-checked", { status: result.status, network: result.network });
     stamp.className = `stamp ${result.status}`;
-    $("pReceived").textContent = `${fmt(result.received)} ${code}`;
+    $("pReceived").textContent = `${formatStroops(result.receivedStroops)} ${code}`;
     $("pRemaining").textContent =
       result.status === "overpaid"
-        ? `0 ${code} (${fmt(result.excess)} extra)`
-        : `${fmt(result.remaining)} ${code}`;
+        ? `0 ${code} (${formatStroops(result.excessStroops)} extra)`
+        : `${formatStroops(result.remainingStroops)} ${code}`;
 
     const warning = $("pWarning");
     warning.replaceChildren();
     if (result.wrongIssuer.length) {
-      const total = result.wrongIssuer.reduce((s, p) => s + p.amount, 0);
+      const total = result.wrongIssuer.reduce(
+        (s, p) => s + BigInt(p.amountStroops ?? parseStroops(p.amount) ?? 0n), 0n);
       warning.hidden = false;
       warning.append(
         el("strong", null, `Look-alike ${code} spotted. `),
         document.createTextNode(
-          `${fmt(total)} ${code} arrived with this memo, but from issuer ` +
+          `${formatStroops(total)} ${code} arrived with this memo, but from issuer ` +
             `${short(result.wrongIssuer[0].issuer)}, not the issuer this ` +
             `invoice checks. It does not count toward the bill.`,
         ),
@@ -309,7 +424,8 @@ async function check() {
         const li = el("li");
         const left = el("span");
         left.append(
-          el("strong", null, `${fmt(p.amount)} ${code} `),
+          el("strong", null,
+            `${formatStroops(p.amountStroops ?? parseStroops(p.amount) ?? 0n)} ${code} `),
           document.createTextNode("from "),
           el("span", "mono", short(p.from)),
           el("br"),
@@ -355,14 +471,25 @@ receiptBtn.addEventListener("click", () => {
   const a = document.createElement("a");
   a.href = url;
   a.download = `quaymark-receipt-${currentInvoice.id}.json`;
+  recordEvent("receipt-downloaded", { network: currentInvoice.network });
   a.click();
   URL.revokeObjectURL(url);
 });
 $("copyLink").after(receiptBtn);
 $("copyLink").addEventListener("click", async () => {
-  await navigator.clipboard.writeText(location.href);
-  $("copyLink").textContent = "Copied";
+  try {
+    await navigator.clipboard.writeText(location.href);
+    $("copyLink").textContent = "Copied";
+  } catch { $("copyLink").textContent = "Copy failed — copy the address bar"; }
   setTimeout(() => ($("copyLink").textContent = "Copy proof link"), 1600);
+});
+$("copyShare")?.addEventListener("click", async () => {
+  if (!currentInvoice) return;
+  try {
+    await navigator.clipboard.writeText(buildShareMessage(currentInvoice, location.href));
+    $("copyShare").textContent = "Copied";
+  } catch { $("copyShare").textContent = "Copy failed"; }
+  setTimeout(() => ($("copyShare").textContent = "Copy share message"), 1600);
 });
 
 function route() {
@@ -381,6 +508,17 @@ function route() {
       $("pNote").textContent = err.message;
       $("pStamp").textContent = "Invalid link";
       $("pStamp").className = "stamp wrong-issuer";
+      currentInvoice = null;
+      lastResult = null;
+      $("payerPanel").replaceChildren();
+      $("pCounted").replaceChildren();
+      $("pWarning").hidden = true;
+      $("pReadiness").hidden = true;
+      $("pDueRow").hidden = true;
+      $("pRecipient").textContent = $("pIssuer").textContent =
+        $("pMemo").textContent = $("pNetwork").textContent = "—";
+      $("pReceived").textContent = $("pRemaining").textContent = "—";
+      $("pNone").hidden = true;
       $("pChecked").textContent =
         "Ask the sender for a fresh invoice link. Nothing was checked.";
       return;

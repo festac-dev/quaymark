@@ -82,6 +82,15 @@ export function stroopsToString(stroops) {
   return trimmed ? `${whole}.${trimmed}` : `${whole}`;
 }
 
+// Exact display formatting from stroops: grouping without ever going
+// through Number, so a huge invoice total displays to the stroop.
+export function formatStroops(stroops) {
+  const text = stroopsToString(BigInt(stroops));
+  const [whole, frac] = text.split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return frac ? `${grouped}.${frac}` : grouped;
+}
+
 // ---- Stellar address (StrKey) validation, checksum included ----
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -188,6 +197,20 @@ export function validateInvoice(raw) {
   }
   const id = String(raw.id || memo).slice(0, 64);
   const note = String(raw.note || "").slice(0, 140);
+  // Optional due date (YYYY-MM-DD, a real calendar date). It is part of
+  // the invoice and, when present, of the signed payload (v4), so an
+  // edited deadline breaks a signature like any other edited field.
+  let due;
+  if (raw.due !== undefined && raw.due !== "") {
+    const text = String(raw.due);
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+    if (!d || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 ||
+        d.getUTCDate() !== +m[3]) {
+      return fail("The due date must be a real date (YYYY-MM-DD).");
+    }
+    due = text;
+  }
   // Optional HMAC signature over the canonical invoice (see signInvoice).
   // A malformed sig is rejected outright, never silently dropped, so a
   // signed link cannot be downgraded to an unsigned one by mangling it.
@@ -228,6 +251,7 @@ export function validateInvoice(raw) {
       memo,
       network,
       ...(note ? { note } : {}),
+      ...(due ? { due } : {}),
       ...(sig ? { sig } : {}),
       ...(signer ? { signer, sigEd } : {}),
     },
@@ -256,6 +280,7 @@ export function normalisePayment(record) {
     : record.asset_issuer;
   const amountStroops = parseStroops(amountText);
   return {
+    operationId: record.id ?? null,
     hash: record.transaction_hash,
     from: record.from,
     to: record.to,
@@ -278,7 +303,19 @@ export function classifyInvoice(invoice, payments) {
   const inv = checked.invoice;
   const dueStroops = parseStroops(inv.amount);
 
-  const relevant = payments.filter(
+  // De-dupe by Horizon operation id: the same operation listed twice
+  // (overlapping pages, a padded receipt) must never count twice. Two
+  // distinct operations in one transaction have distinct ids and both
+  // count, as they should.
+  const seenOps = new Set();
+  const unique = payments.filter((p) => {
+    if (p.operationId == null) return true;
+    const key = String(p.operationId);
+    if (seenOps.has(key)) return false;
+    seenOps.add(key);
+    return true;
+  });
+  const relevant = unique.filter(
     (p) =>
       p.successful === true &&
       p.to === inv.recipient &&
@@ -312,9 +349,13 @@ export function classifyInvoice(invoice, payments) {
   else if (receivedStroops > dueStroops) status = "overpaid";
   else status = "paid";
 
+  const todayUtc = new Date().toISOString().slice(0, 10);
   return {
     status,
     flags,
+    dueDate: inv.due || null,
+    overdue: Boolean(inv.due && inv.due < todayUtc &&
+      (status === "unpaid" || status === "part-paid" || status === "wrong-issuer")),
     due: inv.amount,
     received: Number(stroopsToString(receivedStroops)),
     remaining: Number(stroopsToString(remainingStroops)),
@@ -475,6 +516,9 @@ export function encodeInvoice(invoice) {
 }
 
 export function decodeInvoice(encoded) {
+  if (typeof encoded !== "string" || encoded.length > 8192) {
+    throw new Error("This link is damaged and cannot be read as an invoice.");
+  }
   const b64 = String(encoded).replaceAll("-", "+").replaceAll("_", "/");
   const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
   let raw;
@@ -514,6 +558,15 @@ export function canonicalInvoicePayload(invoice) {
   // network field existed still verify. Mainnet signs a v2 payload that
   // names the network, so flipping a signed invoice between networks
   // (either direction) breaks the signature.
+  if (inv.due) {
+    return JSON.stringify({
+      v: 4, network: inv.network, due: inv.due,
+      id: inv.id, recipient: inv.recipient,
+      amountStroops: parseStroops(inv.amount).toString(),
+      assetCode: inv.assetCode, issuer: inv.issuer,
+      memo: inv.memo, note: inv.note || "",
+    });
+  }
   if (inv.network === "mainnet") {
     return JSON.stringify({
       v: 2,
@@ -814,6 +867,15 @@ export function canonicalEdPayload(invoice) {
   if (inv.signer && !isStellarAddress(inv.signer)) {
     throw new Error("This link carries a malformed signer address.");
   }
+  if (inv.due) {
+    return JSON.stringify({
+      v: 4, network: inv.network, signer: inv.signer || "", due: inv.due,
+      id: inv.id, recipient: inv.recipient,
+      amountStroops: parseStroops(inv.amount).toString(),
+      assetCode: inv.assetCode, issuer: inv.issuer,
+      memo: inv.memo, note: inv.note || "",
+    });
+  }
   return JSON.stringify({
     v: 3, network: inv.network, signer: inv.signer || "",
     id: inv.id, recipient: inv.recipient,
@@ -864,6 +926,7 @@ export function buildProofReceipt(invoice, result) {
   const checked = validateInvoice(invoice);
   if (!checked.ok) throw new Error(checked.error);
   const slim = (p) => ({
+    operationId: p.operationId ?? null,
     hash: p.hash, from: p.from, to: p.to,
     amountStroops: p.amountStroops ??
       (parseStroops(p.amount)?.toString() ?? null),
@@ -904,11 +967,146 @@ export function verifyProofReceipt(receipt) {
         return { ok: false, error: `Receipt ${f} does not match its listed payments.` };
       }
     }
-    if (derived.counted.length !== (receipt.counted || []).length) {
-      return { ok: false, error: "Receipt counted list does not match its payments." };
+    if (derived.counted.length !== (receipt.counted || []).length ||
+        derived.wrongIssuer.length !== (receipt.wrongIssuer || []).length ||
+        derived.wrongAsset.length !== (receipt.wrongAsset || []).length) {
+      return { ok: false, error: "Receipt payment lists do not match their classification." };
+    }
+    if (JSON.stringify([...(receipt.flags || [])].sort()) !==
+        JSON.stringify([...derived.flags].sort())) {
+      return { ok: false, error: "Receipt flags do not match its listed payments." };
+    }
+    const inv = validateInvoice(receipt.invoice);
+    if (!inv.ok || receipt.network !== inv.invoice.network) {
+      return { ok: false, error: "Receipt network does not match its invoice." };
+    }
+    const opIds = payments.map((p) => p.operationId).filter((x) => x != null);
+    if (new Set(opIds.map(String)).size !== opIds.length) {
+      return { ok: false, error: "Receipt lists the same operation twice." };
     }
     return { ok: true, status: derived.status, flags: derived.flags };
   } catch (err) {
     return { ok: false, error: err.message };
   }
+}
+
+// ---- Recipient readiness (mainnet-readiness preflight) ----
+// The most common real-world failure is invisible until payment time:
+// the recipient account does not exist on that network yet, or has no
+// trustline for the invoice asset/issuer, so the payer's payment simply
+// fails in their wallet. This reads the recipient account from Horizon
+// (read-only) and says plainly whether it can receive this invoice.
+export function assessRecipientReadiness(account, invoice) {
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const inv = checked.invoice;
+  if (account === null) {
+    return { state: "account-not-found", ready: false,
+      message: `Recipient account does not exist on ${inv.network} yet. ` +
+        "It must be funded with XLM on that network before it can receive." };
+  }
+  if (!account || account.account_id !== inv.recipient ||
+      !Array.isArray(account.balances)) {
+    return { state: "unknown", ready: false,
+      message: "Horizon returned an account record that could not be read." };
+  }
+  const line = account.balances.find((b) =>
+    b.asset_code === inv.assetCode && b.asset_issuer === inv.issuer);
+  if (!line) {
+    return { state: "no-trustline", ready: false,
+      message: `Recipient has no ${inv.assetCode} trustline for this issuer ` +
+        `on ${inv.network}. Their wallet must add one before this invoice ` +
+        "can be paid — a payment sent now would fail." };
+  }
+  if (line.is_authorized === false) {
+    return { state: "trustline-unauthorized", ready: false,
+      message: "Recipient trustline exists but is not authorized by the issuer." };
+  }
+  const balance = parseStroops(line.balance) ?? 0n;
+  const limit = parseStroops(line.limit);
+  const due = parseStroops(inv.amount);
+  if (limit !== null && limit - balance < due) {
+    return { state: "trustline-limit", ready: false,
+      message: `Recipient trustline limit leaves room for ` +
+        `${formatStroops(limit > balance ? limit - balance : 0n)} ${inv.assetCode}, ` +
+        `less than this invoice. The limit must be raised first.` };
+  }
+  return { state: "ready", ready: true,
+    balance: stroopsToString(balance),
+    message: `Recipient can receive ${inv.assetCode} from this issuer on ${inv.network} ` +
+      `(trustline present, current balance ${formatStroops(balance)} ${inv.assetCode}).` };
+}
+
+export async function fetchRecipientReadiness(invoice, opts = {}) {
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const inv = checked.invoice;
+  const horizon = opts.horizon || NETWORKS[inv.network].horizon;
+  const url = `${horizon.replace(/\/+$/, "")}/accounts/${inv.recipient}`;
+  const res = await fetchHorizonPage(url, {
+    fetchImpl: opts.fetchImpl || fetch,
+    timeoutMs: Math.max(1000, Math.min(30_000, opts.timeoutMs || 10_000)),
+    retries: Math.max(0, Math.min(4, Math.floor(opts.retries ?? 2) || 0)),
+    sleepImpl: opts.sleepImpl || ((ms) => new Promise((r) => setTimeout(r, ms))),
+  });
+  if (res.status === 404) return assessRecipientReadiness(null, inv);
+  if (!res.ok) throw new Error(`Horizon returned ${res.status}`);
+  return assessRecipientReadiness(await res.json(), inv);
+}
+
+// ---- Share message ----
+// Plain text a creator can paste into WhatsApp/email. It names the
+// network and the memo requirement up front, so a payer is never
+// surprised, and never claims more than the link proves.
+export function buildShareMessage(invoice, url) {
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const inv = checked.invoice;
+  const lines = [
+    `Invoice ${inv.id}: ${formatStroops(parseStroops(inv.amount))} ${inv.assetCode}` +
+      (inv.note ? ` — ${inv.note}` : ""),
+    inv.network === "mainnet"
+      ? "Network: Stellar mainnet (real funds)."
+      : "Network: Stellar testnet (test funds, no value).",
+    ...(inv.due ? [`Due: ${inv.due}.`] : []),
+    `Pay with the exact text memo "${inv.memo}" — the link checks Horizon ` +
+      "and stamps itself paid, part-paid or overpaid:",
+    String(url),
+    inv.sigEd
+      ? "The link is signed by my Stellar account; the page verifies it automatically."
+      : inv.sig
+        ? "The link is signed; I will share the verification secret separately."
+        : "Please check the recipient address on the page matches what you expect before paying.",
+  ];
+  return lines.join("\n");
+}
+
+// ---- Privacy-safe local usage counters ----
+// Counts only, in this browser only: no addresses, memos, amounts,
+// links or timestamps finer than a day ever enter this state, and
+// nothing is sent anywhere. recordLocalEvent whitelists event names,
+// statuses and networks, so hostile or buggy callers cannot smuggle
+// personal data into the counters.
+const LOCAL_EVENTS = new Set(["invoice-created", "proof-checked", "receipt-downloaded"]);
+const LOCAL_STATUSES = new Set(["paid", "part-paid", "overpaid", "wrong-issuer", "unpaid"]);
+export function emptyLocalStats() {
+  return { v: 1, events: {}, statuses: {}, networks: {}, lastDay: null };
+}
+export function recordLocalEvent(state, event, { status, network, day } = {}) {
+  const next = state && state.v === 1
+    ? JSON.parse(JSON.stringify(state)) : emptyLocalStats();
+  if (!LOCAL_EVENTS.has(event)) return next;
+  const bump = (bag, key) => { bag[key] = Math.min(1_000_000, (bag[key] || 0) + 1); };
+  bump(next.events, event);
+  if (LOCAL_STATUSES.has(status)) bump(next.statuses, status);
+  if (network === "testnet" || network === "mainnet") bump(next.networks, network);
+  if (typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)) next.lastDay = day;
+  // Rebuild from whitelisted keys only: anything else in a stored or
+  // tampered state is dropped, never carried forward.
+  const clean = emptyLocalStats();
+  for (const k of LOCAL_EVENTS) if (next.events[k]) clean.events[k] = next.events[k];
+  for (const k of LOCAL_STATUSES) if (next.statuses[k]) clean.statuses[k] = next.statuses[k];
+  for (const k of ["testnet", "mainnet"]) if (next.networks[k]) clean.networks[k] = next.networks[k];
+  clean.lastDay = next.lastDay;
+  return clean;
 }

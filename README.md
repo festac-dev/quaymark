@@ -63,6 +63,26 @@ invoice. It gets called out on the proof page instead.
 - Horizon reads time out and retry 429/502/503/504 with capped
   backoff (Retry-After honoured), so a rate-limited public Horizon
   does not fail the proof check.
+- **Recipient readiness preflight**: before anyone pays, the page reads
+  the recipient account on the invoice's network and says whether it
+  exists and has an authorized trustline (with limit headroom) for the
+  exact asset/issuer — the failure that otherwise only appears in the
+  payer's wallet. Available on the create form and every proof page.
+- **Due dates**: optional, validated as a real calendar date, shown on
+  the proof page, stamped overdue when still owed past the date, and
+  covered by both signatures when present (pre-due signed links still
+  verify unchanged).
+- **Share message**: one tap copies a plain-text message (amount,
+  network, memo requirement, due date, link) for WhatsApp/email.
+- **Receipt verifier in the page**: paste a proof receipt and its
+  verdict is re-derived offline; edited totals/flags/lists, duplicate
+  operations and network mismatches are rejected.
+- **Privacy-safe local counters**: counts only (invoices created, proof
+  checks, receipts) in the visitor's own browser — no addresses, memos,
+  amounts or links stored, nothing transmitted. Exportable/clearable
+  on the home page. This is measurement without tracking.
+- Duplicate Horizon operations never double-count; display formatting
+  is exact from stroops (no float path).
 
 Quaymark never holds funds or keys. Payments move wallet to wallet. The
 invoice itself lives inside the link, so there is no account and no
@@ -73,7 +93,7 @@ database to run.
 ```bash
 npm install
 npm start          # http://localhost:4173
-npm test           # 50 tests: verification, pagination, HMAC+Ed25519 signing, receipts, QR, mainnet, retries
+npm test           # 59 tests: verification, pagination, HMAC+Ed25519 signing, receipts, QR, mainnet, retries, readiness, due dates
 npm run live-check # opt-in network check: demo vs testnet + real mainnet USDC proof
 npm run bundle     # build the exact deploy folder (see DEPLOY.md)
 npm run seed       # optional: fresh testnet demo data
@@ -159,10 +179,12 @@ testnet data. `quaymark-demo.mp4` is a short narrated walkthrough
 - App: https://quaymark.eyechainlabs.cv (also https://quaymark.vercel.app)
 - The five demo invoices on the home page check live Stellar testnet
   payments through Horizon.
-- **Live build is v0.5.0 (redeployed 2026-12-27):** both domains serve
+- **Live build is v0.6.0 (redeployed 2026-12-27):** both domains serve
   the build described above — payer panel/QR, HMAC + Ed25519 signing,
-  proof receipts, payment pagination and mainnet mode — verified with
-  `live-check --site` (5 demo states + mainnet proof, PASS).
+  proof receipts + verifier, payment pagination, mainnet mode,
+  recipient-readiness preflight, due dates, share message and local
+  counters — verified with `live-check --site` (5 demo states +
+  mainnet proof, PASS).
   `DEPLOY.md` has the exact bundle + deploy + verify steps; the
   bundle builder ships an 8-file public allowlist only.
 

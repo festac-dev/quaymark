@@ -21,6 +21,14 @@
 - Deploy bundle is an 8-file allowlist; the builder refuses
   secret-shaped files/keys. The Docker image copies the same allowlist
   plus the allowlist server. Never deploy the repo root.
+- Ed25519 Stellar-key signing is the asymmetric option: the link
+  carries the creator's public address + signature, verified
+  automatically. The secret key is typed into the page, so only sign
+  on a device/page you trust; it is never sent or stored.
+- Recipient-readiness checks and proof checks read public Horizon
+  account/payment data only. Local usage counters store counts only
+  (no addresses, memos, amounts or links) in the visitor's browser
+  and are never transmitted.
 - Known limits: memo-based matching (no muxed/memo-id), classic +
   path payments only (no Soroban transfers), 1,000-payment read bound
-  per proof check, no asymmetric issuer-key signing yet.
+  per proof check.

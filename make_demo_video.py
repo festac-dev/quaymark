@@ -65,24 +65,25 @@ SCENES = [
   "Five real testnet invoices show every state an invoice can be in, and "
   "every hash opens on an explorer.",
   "Part-paid, overpaid, unpaid — all honest."),
- ("Exact, and careful", "26 tests, stroop-level accounting",
+ ("Exact, and careful", "59 tests, stroop-level accounting",
   ["One stroop short is part-paid", "Address checksums validated",
    "Memo-ID and failed payments never count"],
   None,
   "The money math is exact, in integer stroops, so one stroop short reads "
   "part-paid. Addresses are checksum-validated, crafted links are rejected, "
-  "and twenty-six tests cover the edges.",
-  "Exact stroops. Checksums. 26 tests."),
+  "and fifty-nine tests cover the edges, including Ed25519 signing, proof receipts, and a recipient readiness check that confirms the account can actually receive the asset before anyone pays.",
+  "Exact stroops. Checksums. 59 tests."),
  ("Honest limits", "What this build does not claim",
   ["Demo uses a labelled stand-in testnet issuer",
-   "Links are unsigned — trust the sender",
-   "Mainnet is a switch, not yet flipped"],
+   "Unsigned links: trust the sender; Ed25519 signing optional",
+   "Mainnet mode live; no mainnet invoice paid through it yet"],
   None,
   "Honest limits. The demo settles in stand-in testnet USDC, labelled "
   "everywhere, because canonical testnet USDC only comes from Circle's "
-  "faucet. Links are unsigned, so they are only as trustworthy as whoever "
-  "sent them.",
-  "Stand-in demo issuer, labelled. Links unsigned."),
+  "faucet. Unsigned links are only as trustworthy as whoever sent them; "
+  "creators can sign with their Stellar key instead. Mainnet mode is live, "
+  "verified read-only against a real USDC payment.",
+  "Stand-in demo issuer, labelled. Signing optional."),
  ("Quaymark", "quaymark.eyechainlabs.cv",
   ["github.com/festac-dev/quaymark",
    "It watches and proves. It never holds your money."],

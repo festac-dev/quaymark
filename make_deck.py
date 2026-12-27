@@ -167,8 +167,8 @@ bullets(d, ["+ Integer-stroop accounting (BigInt). No float epsilon.",
             "+ Path payments counted by what was delivered.",
             "+ Network inside the signed payload: mainnet invoices",
             "    check Horizon mainnet only; cross-network issuers refused.",
-            "+ 41 tests: stroops, checksums, pagination, signing, QR,",
-            "    mainnet routing, Horizon retry/backoff."], y=y + 4, size=25)
+            "+ 59 tests: stroops, checksums, pagination, Ed25519 +",
+            "    HMAC signing, receipts, QR, mainnet, readiness."], y=y + 4, size=25)
 footer(d, 8); slides.append(img)
 
 # 9 Honest limits
@@ -176,13 +176,13 @@ img, d, y = base("Honest limits", "What Quaymark does not claim")
 bullets(d, ["! Demo settles in stand-in testnet USDC we control —",
             "    canonical testnet USDC only comes from Circle's",
             "    browser faucet. Labelled on every proof page.",
-            "! Unsigned links are editable; optional HMAC signing",
-            "    (symmetric) detects edits, incl. network flips.",
+            "! Unsigned links are editable; optional Ed25519 signing",
+            "    with the creator Stellar key (or HMAC) detects edits.",
             "Text memos only; 1,000-payment read bound, truncation",
             "    surfaced. Classic + path payments, no Soroban yet.",
             "Mainnet verified read-only vs a real USDC payment;",
-            "    no invoice paid through Quaymark on mainnet yet,",
-            "    and the live site redeploy is still pending."], y=y + 4, size=25)
+            "    no invoice paid through Quaymark on mainnet yet.",
+            "Live site redeployed 2026-12-27 (v0.6.0)."], y=y + 4, size=25)
 footer(d, 9); slides.append(img)
 
 # 10 Close
@@ -190,7 +190,7 @@ img, d, y = base("Try it", "Open a demo invoice. Watch it check.")
 bullets(d, ["Live: quaymark.eyechainlabs.cv",
             "Mirror: quaymark.vercel.app",
             "Code: github.com/festac-dev/quaymark",
-            "Run it: npm install && npm start   ·   npm test (41 tests)",
+            "Run it: npm install && npm start   ·   npm test (59 tests)",
             "+ No custody, no account, no “trust me.”"], y=y + 16, size=28)
 d.text((64, 600), "Quaymark watches and proves. It never holds your money or your keys.",
        font=font(23, True, serif=True), fill=TEAL)

@@ -58,6 +58,10 @@
           <input name="note" maxlength="90" placeholder="Design work, first milestone">
         </label>
         <label>
+          Due date <span class="optional">optional</span>
+          <input name="due" type="date">
+        </label>
+        <label>
           Network
           <select name="network">
             <option value="testnet" selected>Stellar testnet (test funds)</option>
@@ -96,6 +100,8 @@
                  placeholder="Stellar secret key S… (optional)">
         </details>
         <p class="form-error" id="formError" hidden></p>
+        <button type="button" id="readinessBtn">Check my account can receive this</button>
+        <p class="hint" id="readinessResult" role="status"></p>
         <button type="submit" class="primary">Create invoice link</button>
         <p class="hint">The invoice lives in the link itself. Nothing to sign up for.
         Unsigned links can be edited by anyone holding them, so send yours
@@ -112,6 +118,40 @@
         <p class="hint" id="demoNote"></p>
       </div>
     </div>
+
+    <section class="how" aria-label="Getting started">
+      <h2>First real invoice, in order</h2>
+      <ol>
+        <li><strong>Rehearse on testnet.</strong> Create a testnet invoice, pay it from a testnet wallet with the exact memo, watch the stamp change.</li>
+        <li><strong>Check readiness.</strong> Switch to mainnet and use "Check my account can receive this" — it confirms your account exists and has a USDC trustline for the exact issuer, the failure that otherwise only shows up in the payer's wallet.</li>
+        <li><strong>Sign and share.</strong> Sign with your Stellar key if you can, then copy the share message from the proof page into WhatsApp or email. The payer needs no account and no app install.</li>
+        <li><strong>Keep the receipt.</strong> When it settles, download the proof receipt. Anyone can re-derive its verdict below and re-check its hashes on Horizon.</li>
+      </ol>
+    </section>
+
+    <section class="how" aria-label="Verify a proof receipt">
+      <h2>Verify a proof receipt</h2>
+      <p class="hint">Paste a Quaymark receipt JSON. The verdict is re-derived
+      offline in this page; edited totals, flags or payment lists are caught.
+      A receipt alone does not prove payment — re-check its counted hashes
+      on Horizon or an explorer for that.</p>
+      <textarea id="receiptInput" rows="6" spellcheck="false"
+        placeholder='{"kind":"quaymark-proof-receipt", ...}'></textarea>
+      <p><button type="button" id="receiptVerifyBtn">Verify receipt</button></p>
+      <p class="hint" id="receiptResult" role="status"></p>
+    </section>
+
+    <section class="how" aria-label="Your local usage">
+      <h2>Your usage, this browser only</h2>
+      <p class="hint" id="localStats">No local counters yet.</p>
+      <p class="hint">Counts only — no addresses, memos, amounts or links are
+      stored, and nothing is sent anywhere. This is how Quaymark measures
+      use without tracking people.</p>
+      <p>
+        <button type="button" id="statsExport">Export counters (JSON)</button>
+        <button type="button" id="statsClear">Clear counters</button>
+      </p>
+    </section>
 
     <section class="how">
       <h2>How the check works</h2>
@@ -133,7 +173,7 @@
           <p class="proof-amount"><span id="pAmount"></span> <span class="unit" id="pUnit">USDC</span></p>
           <p class="proof-note" id="pNote"></p>
         </div>
-        <div class="stamp" id="pStamp">Checking…</div>
+        <div class="stamp" id="pStamp" role="status" aria-live="polite">Checking…</div>
       </div>
 
       <dl class="facts">
@@ -143,9 +183,11 @@
         <div><dt>Network checked</dt><dd id="pNetwork"></dd></div>
         <div><dt>Received so far</dt><dd id="pReceived">—</dd></div>
         <div><dt>Still owed</dt><dd id="pRemaining">—</dd></div>
+        <div id="pDueRow" hidden><dt>Due date</dt><dd id="pDue"></dd></div>
       </dl>
 
       <div id="pWarning" class="warning" hidden></div>
+      <div id="pReadiness" class="readiness" role="status" hidden></div>
 
       <h3>How to pay this invoice</h3>
       <div id="payerPanel" class="payer-panel"></div>
@@ -163,6 +205,7 @@
       <div class="proof-actions">
         <button id="recheck" class="primary">Re-check Horizon</button>
         <button id="copyLink">Copy proof link</button>
+        <button id="copyShare">Copy share message</button>
       </div>
       <p class="hint" id="pChecked"></p>
     </article>

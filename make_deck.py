@@ -167,7 +167,7 @@ bullets(d, ["+ Integer-stroop accounting (BigInt). No float epsilon.",
             "+ Path payments counted by what was delivered.",
             "+ Network inside the signed payload: mainnet invoices",
             "    check Horizon mainnet only; cross-network issuers refused.",
-            "+ 59 tests: stroops, checksums, pagination, Ed25519 +",
+            "+ 66 tests: stroops, checksums, pagination, Ed25519 +",
             "    HMAC signing, receipts, QR, mainnet, readiness."], y=y + 4, size=25)
 footer(d, 8); slides.append(img)
 
@@ -190,7 +190,7 @@ img, d, y = base("Try it", "Open a demo invoice. Watch it check.")
 bullets(d, ["Live: quaymark.eyechainlabs.cv",
             "Mirror: quaymark.vercel.app",
             "Code: github.com/festac-dev/quaymark",
-            "Run it: npm install && npm start   ·   npm test (59 tests)",
+            "Run it: npm install && npm start   ·   npm test (66 tests)",
             "+ No custody, no account, no “trust me.”"], y=y + 16, size=28)
 d.text((64, 600), "Quaymark watches and proves. It never holds your money or your keys.",
        font=font(23, True, serif=True), fill=TEAL)

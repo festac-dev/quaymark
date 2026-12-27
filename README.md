@@ -1,3 +1,5 @@
+![Quaymark logo](logo.png)
+
 # Quaymark
 
 Invoice links that prove themselves paid, in USDC on Stellar.
@@ -93,7 +95,7 @@ database to run.
 ```bash
 npm install
 npm start          # http://localhost:4173
-npm test           # 59 tests: verification, pagination, HMAC+Ed25519 signing, receipts, QR, mainnet, retries, readiness, due dates
+npm test           # 66 tests: tamper demo, selective disclosure, verification, pagination, HMAC+Ed25519 signing, receipts, QR, mainnet, retries, readiness, due dates
 npm run live-check # opt-in network check: demo vs testnet + real mainnet USDC proof
 npm run bundle     # build the exact deploy folder (see DEPLOY.md)
 npm run seed       # optional: fresh testnet demo data

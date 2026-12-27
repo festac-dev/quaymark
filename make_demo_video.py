@@ -65,14 +65,14 @@ SCENES = [
   "Five real testnet invoices show every state an invoice can be in, and "
   "every hash opens on an explorer.",
   "Part-paid, overpaid, unpaid — all honest."),
- ("Exact, and careful", "59 tests, stroop-level accounting",
+ ("Exact, and careful", "66 tests, stroop-level accounting",
   ["One stroop short is part-paid", "Address checksums validated",
    "Memo-ID and failed payments never count"],
   None,
   "The money math is exact, in integer stroops, so one stroop short reads "
   "part-paid. Addresses are checksum-validated, crafted links are rejected, "
-  "and fifty-nine tests cover the edges, including Ed25519 signing, proof receipts, and a recipient readiness check that confirms the account can actually receive the asset before anyone pays.",
-  "Exact stroops. Checksums. 59 tests."),
+  "and sixty-six tests, including tamper rejection and selective disclosure, cover the edges, with Ed25519 signing, proof receipts, and a recipient readiness check that confirms the account can actually receive the asset before anyone pays.",
+  "Exact stroops. Checksums. 66 tests."),
  ("Honest limits", "What this build does not claim",
   ["Demo uses a labelled stand-in testnet issuer",
    "Unsigned links: trust the sender; Ed25519 signing optional",

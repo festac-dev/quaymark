@@ -990,6 +990,315 @@ export function verifyProofReceipt(receipt) {
   }
 }
 
+// ---- Selective disclosure + tamper demo ----
+// A selective-disclosure bundle lets a creator show an accountant (say)
+// "paid, 25 USDC, testnet" without handing over the memo, note or
+// recipient. Every field of the invoice+verdict is committed separately
+// as SHA-256(domain | field | random salt | canonical value). Disclosed
+// fields reveal value+salt so anyone can recompute their commitment;
+// hidden fields reveal the commitment only, and the random salt means a
+// guessed value (a short memo, a round amount) cannot be tested against
+// it. A root hash over all field commitments binds the set: removing,
+// adding or swapping a field breaks the root.
+//
+// Honest limits, same as receipts: a bundle is self-consistent JSON.
+// Anyone can mint one from scratch, so it proves nothing until its root
+// (or the disclosed transaction hashes, re-checked on Horizon) is
+// compared against something shared earlier through a trusted channel.
+// It never proves payment by itself.
+
+export const SELECTIVE_DISCLOSURE_FIELDS = Object.freeze([
+  "id", "recipient", "amount", "assetCode", "issuer", "memo", "note",
+  "network", "due", "status", "flags", "dueStroops", "receivedStroops",
+  "remainingStroops", "excessStroops", "checkedAt", "paymentsChecked",
+  "truncated",
+]);
+const SD_FIELD_SET = new Set(SELECTIVE_DISCLOSURE_FIELDS);
+const SD_STATUSES = new Set(["paid", "part-paid", "overpaid", "wrong-issuer", "unpaid"]);
+const SD_FLAGS = new Set(["wrong-issuer", "wrong-asset"]);
+const SD_HEX64 = /^[0-9a-f]{64}$/;
+const SD_SALT = /^[0-9a-f]{32}$/; // 16 random bytes, hex
+
+async function sha256Hex(text) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error("WebCrypto is not available in this browser.");
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const sdCanonical = (value) => JSON.stringify(value);
+const sdCommitment = (field, salt, value) =>
+  sha256Hex(`quaymark:selective-disclosure:v1\n${field}\n${salt}\n${sdCanonical(value)}`);
+const sdRoot = (fields) => sha256Hex(
+  "quaymark:selective-disclosure-root:v1\n" +
+  SELECTIVE_DISCLOSURE_FIELDS.map((f) => `${f}:${fields[f].commitment}`).join("\n"));
+function sdRandomSalt() {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Field values for a bundle, normalised so absent optional fields still
+// get a commitment (note/due commit to ""), meaning a hidden field does
+// not even reveal whether it was set.
+function selectiveDisclosureValues(invoice, result) {
+  const checked = validateInvoice(invoice);
+  if (!checked.ok) throw new Error(checked.error);
+  const inv = checked.invoice;
+  if (!result || typeof result !== "object" || !SD_STATUSES.has(result.status)) {
+    throw new Error("Selective disclosure needs a classifyInvoice/verifyInvoice result.");
+  }
+  for (const f of ["dueStroops", "receivedStroops", "remainingStroops", "excessStroops"]) {
+    if (typeof result[f] !== "string" || !/^\d+$/.test(result[f])) {
+      throw new Error(`Result ${f} must be an integer stroops string.`);
+    }
+  }
+  const flags = [...(result.flags || [])];
+  if (flags.some((f) => !SD_FLAGS.has(f)) || new Set(flags).size !== flags.length) {
+    throw new Error("Result flags are not recognised Quaymark flags.");
+  }
+  if (result.network !== undefined && result.network !== inv.network) {
+    throw new Error("Result network does not match the invoice network.");
+  }
+  return {
+    id: inv.id, recipient: inv.recipient, amount: inv.amount,
+    assetCode: inv.assetCode, issuer: inv.issuer, memo: inv.memo,
+    note: inv.note || "", network: inv.network, due: inv.due || "",
+    status: result.status, flags: flags.sort(),
+    dueStroops: result.dueStroops, receivedStroops: result.receivedStroops,
+    remainingStroops: result.remainingStroops,
+    excessStroops: result.excessStroops,
+    checkedAt: result.checkedAt || "",
+    paymentsChecked: Number.isInteger(result.paymentsChecked)
+      ? result.paymentsChecked : -1,
+    truncated: result.truncated === true,
+  };
+}
+
+// Build a bundle disclosing only `discloseFields`. Every other field is
+// commitment-only: no value, no salt anywhere in the output.
+export async function buildSelectiveDisclosure(invoice, result, discloseFields = []) {
+  if (!Array.isArray(discloseFields)) {
+    throw new Error("discloseFields must be an array of field names.");
+  }
+  const unknown = discloseFields.filter((f) => !SD_FIELD_SET.has(f));
+  if (unknown.length) {
+    throw new Error(`Unknown selective-disclosure field(s): ${unknown.join(", ")}`);
+  }
+  const disclose = new Set(discloseFields);
+  const values = selectiveDisclosureValues(invoice, result);
+  const fields = {};
+  for (const field of SELECTIVE_DISCLOSURE_FIELDS) {
+    const salt = sdRandomSalt();
+    const commitment = await sdCommitment(field, salt, values[field]);
+    fields[field] = disclose.has(field)
+      ? { commitment, disclosed: true, value: values[field], salt }
+      : { commitment, disclosed: false };
+  }
+  return {
+    kind: "quaymark-selective-disclosure", v: 1,
+    note: "Disclosed fields carry value+salt and recompute to their " +
+      "commitment; hidden fields are commitment-only. This bundle alone " +
+      "does not prove payment — compare its root with one shared earlier " +
+      "and re-check transaction hashes on Horizon.",
+    fields,
+    root: await sdRoot(fields),
+  };
+}
+
+// Verify a bundle offline: strict shape (unknown/missing fields, hidden
+// fields smuggling a value or salt, and extra keys all reject), root
+// recomputation, disclosed commitments, and consistency between any
+// disclosed status/amount/stroops/flags. Returns the disclosed values.
+export async function verifySelectiveDisclosure(bundle) {
+  const fail = (error) => ({ ok: false, error, disclosed: {} });
+  try {
+    if (!bundle || typeof bundle !== "object" || Array.isArray(bundle) ||
+        bundle.kind !== "quaymark-selective-disclosure" || bundle.v !== 1) {
+      return fail("Not a Quaymark selective-disclosure bundle.");
+    }
+    if (Object.keys(bundle).some((k) => !["kind", "v", "note", "fields", "root"].includes(k))) {
+      return fail("Bundle carries unknown top-level field(s).");
+    }
+    const fields = bundle.fields;
+    if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
+      return fail("Bundle has no fields.");
+    }
+    for (const name of Object.keys(fields)) {
+      if (!SD_FIELD_SET.has(name)) return fail(`Unknown field "${name}" in bundle.`);
+    }
+    for (const name of SELECTIVE_DISCLOSURE_FIELDS) {
+      if (!Object.hasOwn(fields, name)) return fail(`Bundle is missing field "${name}".`);
+    }
+    if (typeof bundle.root !== "string" || !SD_HEX64.test(bundle.root)) {
+      return fail("Bundle root is malformed.");
+    }
+    const disclosed = {};
+    for (const name of SELECTIVE_DISCLOSURE_FIELDS) {
+      const entry = fields[name];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+          typeof entry.commitment !== "string" || !SD_HEX64.test(entry.commitment) ||
+          typeof entry.disclosed !== "boolean") {
+        return fail(`Field "${name}" is malformed.`);
+      }
+      const keys = Object.keys(entry).sort().join(",");
+      if (entry.disclosed) {
+        if (keys !== "commitment,disclosed,salt,value" ||
+            typeof entry.salt !== "string" || !SD_SALT.test(entry.salt)) {
+          return fail(`Disclosed field "${name}" is malformed.`);
+        }
+        const expected = await sdCommitment(name, entry.salt, entry.value);
+        if (expected !== entry.commitment) {
+          return fail(`Disclosed field "${name}" does not match its commitment.`);
+        }
+        disclosed[name] = entry.value;
+      } else if (keys !== "commitment,disclosed") {
+        // A hidden field carrying a value/salt defeats the point and may
+        // be a leak dressed as a bundle; refuse it outright.
+        return fail(`Hidden field "${name}" must be commitment-only.`);
+      }
+    }
+    if ((await sdRoot(fields)) !== bundle.root) {
+      return fail("Bundle root does not match its field commitments.");
+    }
+    // Consistency among whatever was disclosed. Hidden fields are not
+    // guessed at; disclosed ones must at least agree with each other.
+    const d = disclosed;
+    if (d.status !== undefined && !SD_STATUSES.has(d.status)) {
+      return fail("Disclosed status is not a Quaymark status.");
+    }
+    if (d.flags !== undefined &&
+        (!Array.isArray(d.flags) || d.flags.some((f) => !SD_FLAGS.has(f)) ||
+         new Set(d.flags).size !== d.flags.length)) {
+      return fail("Disclosed flags are not recognised Quaymark flags.");
+    }
+    if (d.network !== undefined && !Object.hasOwn(NETWORKS, d.network)) {
+      return fail("Disclosed network is unknown.");
+    }
+    for (const f of ["recipient", "issuer"]) {
+      if (d[f] !== undefined && !isStellarAddress(d[f])) {
+        return fail(`Disclosed ${f} is not a valid Stellar address.`);
+      }
+    }
+    if (d.assetCode !== undefined && !/^[A-Za-z0-9]{1,12}$/.test(d.assetCode)) {
+      return fail("Disclosed assetCode is invalid.");
+    }
+    if (d.memo !== undefined &&
+        (typeof d.memo !== "string" || !d.memo || utf8Length(d.memo) > 28)) {
+      return fail("Disclosed memo is invalid.");
+    }
+    for (const f of ["dueStroops", "receivedStroops", "remainingStroops", "excessStroops"]) {
+      if (d[f] !== undefined && (typeof d[f] !== "string" || !/^\d+$/.test(d[f]))) {
+        return fail(`Disclosed ${f} is not an integer stroops string.`);
+      }
+    }
+    if (d.amount !== undefined && parseStroops(d.amount) === null) {
+      return fail("Disclosed amount is invalid.");
+    }
+    if (d.amount !== undefined && d.dueStroops !== undefined &&
+        parseStroops(d.amount).toString() !== d.dueStroops) {
+      return fail("Disclosed amount does not match disclosed dueStroops.");
+    }
+    if (d.dueStroops !== undefined && d.receivedStroops !== undefined) {
+      const due = BigInt(d.dueStroops), received = BigInt(d.receivedStroops);
+      if (d.remainingStroops !== undefined &&
+          BigInt(d.remainingStroops) !== (received < due ? due - received : 0n)) {
+        return fail("Disclosed remainingStroops is inconsistent with due/received.");
+      }
+      if (d.excessStroops !== undefined &&
+          BigInt(d.excessStroops) !== (received > due ? received - due : 0n)) {
+        return fail("Disclosed excessStroops is inconsistent with due/received.");
+      }
+      if (d.status !== undefined) {
+        // wrong-issuer is the one status totals alone cannot decide
+        // (it needs the flagged payments), so it is only checked for
+        // the zero-received case it requires.
+        const derived = received === 0n ? "unpaid"
+          : received < due ? "part-paid"
+          : received > due ? "overpaid" : "paid";
+        const consistent = d.status === derived ||
+          (d.status === "wrong-issuer" && received === 0n);
+        if (!consistent) {
+          return fail(
+            `Disclosed status "${d.status}" is inconsistent with due/received stroops.`);
+        }
+      }
+    }
+    return { ok: true, disclosed, root: bundle.root };
+  } catch (err) {
+    return fail(err.message);
+  }
+}
+
+// Tamper demo: take a (settled) proof receipt, mutate one thing at a
+// time, and re-derive the verdict offline with verifyProofReceipt. The
+// original passes; every mutation must be rejected. This shows what
+// offline re-derivation catches — edited totals/status/recipient/flags —
+// and, by omission, what it cannot: a wholly fabricated receipt with
+// fabricated hashes is internally consistent, which is why counted
+// hashes must be re-checked on Horizon.
+export function tamperDemoCases(receipt) {
+  const clone = () => JSON.parse(JSON.stringify(receipt));
+  const cases = [{
+    id: "original", label: "Original receipt, untouched",
+    description: "Verdict re-derived from the listed payments.",
+    receipt: clone(),
+  }];
+  const add = (id, label, description, mutate) => {
+    const mutated = clone();
+    mutate(mutated);
+    cases.push({ id, label, description, receipt: mutated });
+  };
+  add("amount", "Invoice amount raised by 1 unit",
+    "dueStroops no longer matches the invoice amount.",
+    (r) => {
+      r.invoice.amount = stroopsToString(
+        parseStroops(r.invoice.amount) + STROOPS_PER_UNIT);
+    });
+  add("status", "Status flipped",
+    "Claimed status no longer matches the listed payments.",
+    (r) => { r.status = r.status === "paid" ? "unpaid" : "paid"; });
+  add("recipient", "Recipient swapped for another address",
+    "Listed payments no longer land at the invoice recipient.",
+    (r) => {
+      const alt = [NETWORKS[r.invoice.network]?.usdcIssuer,
+        TESTNET_USDC_ISSUER, MAINNET_USDC_ISSUER, DEMO_USDC_ISSUER]
+        .find((a) => a && a !== r.invoice.recipient);
+      r.invoice.recipient = alt;
+    });
+  add("flags", "Warning flag added/removed",
+    "Flags no longer match the flagged payment lists.",
+    (r) => {
+      r.flags = (r.flags || []).includes("wrong-issuer")
+        ? r.flags.filter((f) => f !== "wrong-issuer")
+        : [...(r.flags || []), "wrong-issuer"];
+    });
+  add("received-total", "Received total inflated by 1 stroop",
+    "receivedStroops no longer matches the counted payments.",
+    (r) => { r.receivedStroops = (BigInt(r.receivedStroops) + 1n).toString(); });
+  if (Array.isArray(receipt?.counted) && receipt.counted.length) {
+    add("counted-payment", "Counted payment amount edited by 1 stroop",
+      "Re-derived totals/status no longer match the receipt header.",
+      (r) => {
+        r.counted[0].amountStroops =
+          (BigInt(r.counted[0].amountStroops) + 1n).toString();
+      });
+  }
+  return cases.map((c) => {
+    const verdict = verifyProofReceipt(c.receipt);
+    return { ...c, verdict, rejected: !verdict.ok };
+  });
+}
+
+export function runTamperDemo(receipt) {
+  const cases = tamperDemoCases(receipt);
+  return {
+    cases,
+    originalOk: cases[0].verdict.ok === true,
+    allTampersRejected: cases.slice(1).every((c) => c.rejected),
+  };
+}
+
 // ---- Recipient readiness (mainnet-readiness preflight) ----
 // The most common real-world failure is invisible until payment time:
 // the recipient account does not exist on that network yet, or has no

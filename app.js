@@ -13,6 +13,10 @@ import {
   verifyInvoiceEd25519,
   buildProofReceipt,
   verifyProofReceipt,
+  classifyInvoice,
+  runTamperDemo,
+  buildSelectiveDisclosure,
+  verifySelectiveDisclosure,
   fetchRecipientReadiness,
   buildShareMessage,
   formatStroops,
@@ -100,6 +104,65 @@ $("receiptVerifyBtn")?.addEventListener("click", () => {
       : `Receipt rejected: ${verdict.error}`;
   } catch {
     out.textContent = "That is not valid JSON. Paste the whole receipt file.";
+  }
+});
+
+// ---- Tamper demo + selective disclosure (offline, synthetic) ----
+// A made-up settled receipt, built and checked entirely in this page.
+// Labelled synthetic everywhere: its hash is not a real transaction and
+// nothing here touches Horizon.
+$("tamperDemoBtn")?.addEventListener("click", async () => {
+  const list = $("tamperDemoResults");
+  const sdOut = $("selectiveDisclosureResult");
+  const invoice = {
+    id: "QM-SYNTHETIC",
+    recipient: "GDXBOASSXQA2EPCDPPQE4X2PEYXS43QTDUDMAFWLO5YFX22Z2SCI3IZO",
+    amount: "25", assetCode: "USDC", issuer: TESTNET_USDC_ISSUER,
+    memo: "QM-SYNTHETIC", network: "testnet",
+    note: "Synthetic private note (hidden in the disclosure below)",
+  };
+  const payment = {
+    operationId: "synthetic-op-1",
+    hash: "synthetic-not-a-real-transaction-hash",
+    from: "GDYAZF5PJMFJYOTTGCLZPX3OZZQ6JXB75U4ASM5KZTLT4E2XH2REEX62",
+    to: invoice.recipient, amount: "25", amountStroops: "250000000",
+    assetCode: "USDC", issuer: TESTNET_USDC_ISSUER, memo: invoice.memo,
+    memoType: "text", createdAt: new Date().toISOString(),
+    successful: true, type: "payment",
+  };
+  const result = {
+    ...classifyInvoice(invoice, [payment]),
+    network: "testnet", horizon: NETWORKS.testnet.horizon,
+    checkedAt: new Date().toISOString(), paymentsChecked: 1, truncated: false,
+  };
+  const demo = runTamperDemo(buildProofReceipt(invoice, result));
+  list.replaceChildren(...demo.cases.map((c) => {
+    const li = el("li");
+    const passed = c.id === "original" ? c.verdict.ok : c.rejected;
+    li.append(
+      el("span", `pill ${passed ? "paid" : "wrong-issuer"}`,
+        c.id === "original"
+          ? (c.verdict.ok ? "Accepted" : "Rejected")
+          : (c.rejected ? "Rejected" : "Accepted — problem!")),
+      document.createTextNode(
+        ` ${c.label}. ${c.verdict.ok ? c.description : c.verdict.error}`),
+    );
+    return li;
+  }));
+  try {
+    const bundle = await buildSelectiveDisclosure(invoice, result,
+      ["status", "amount", "assetCode", "network", "receivedStroops"]);
+    const verdict = await verifySelectiveDisclosure(bundle);
+    const hidden = Object.entries(bundle.fields)
+      .filter(([, entry]) => !entry.disclosed).map(([name]) => name);
+    sdOut.textContent = verdict.ok
+      ? `Selective disclosure verified offline. Disclosed: status=${verdict.disclosed.status}, ` +
+        `${fmt(verdict.disclosed.amount)} ${verdict.disclosed.assetCode} on ${verdict.disclosed.network}. ` +
+        `Hidden (commitment-only): ${hidden.join(", ")}. Root ${bundle.root.slice(0, 16)}… ` +
+        "The note, memo and recipient never appear in the bundle."
+      : `Selective disclosure rejected: ${verdict.error}`;
+  } catch (err) {
+    sdOut.textContent = `Selective disclosure could not run here (${err.message}).`;
   }
 });
 

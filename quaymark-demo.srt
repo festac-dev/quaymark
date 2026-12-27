@@ -23,13 +23,13 @@ Now the catch. Twenty-five look-alike USDC arrived with the right memo, but from
 Part-payments add up and say so. Overpayments say so. Unpaid says so. Five real testnet invoices show every state an invoice can be in, and every hash opens on an explorer.
 
 7
-00:01:27,864 --> 00:01:52,036
-The money math is exact, in integer stroops, so one stroop short reads part-paid. Addresses are checksum-validated, crafted links are rejected, and fifty-nine tests cover the edges, including Ed25519 signing, proof receipts, and a recipient readiness check that confirms the account can actually receive the asset before anyone pays.
+00:01:27,864 --> 00:01:55,012
+The money math is exact, in integer stroops, so one stroop short reads part-paid. Addresses are checksum-validated, crafted links are rejected, and sixty-six tests, including tamper rejection and selective disclosure, cover the edges, with Ed25519 signing, proof receipts, and a recipient readiness check that confirms the account can actually receive the asset before anyone pays.
 
 8
-00:01:52,036 --> 00:02:17,648
+00:01:55,012 --> 00:02:20,624
 Honest limits. The demo settles in stand-in testnet USDC, labelled everywhere, because canonical testnet USDC only comes from Circle's faucet. Unsigned links are only as trustworthy as whoever sent them; creators can sign with their Stellar key instead. Mainnet mode is live, verified read-only against a real USDC payment.
 
 9
-00:02:17,648 --> 00:02:29,796
+00:02:20,624 --> 00:02:32,772
 Quaymark. Send one link, and it proves itself paid. Try the live demo, and read the code on GitHub, festac-dev, quaymark.

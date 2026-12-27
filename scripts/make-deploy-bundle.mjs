@@ -18,20 +18,37 @@ export const PUBLIC_FILES = [
   "index.html",
   "styles.css",
   "app.js",
+  "preview.js",
   "verify.mjs",
   "qr.mjs",
   "qr-vendor.mjs",
   "demo.json",
   "vercel.json",
+  "logo.svg",
+  "logo.png",
+  "favicon.png",
+  "login.html",
+  "login.css",
+  "auth.js",
+  "api/auth/_lib.js",
+  "api/auth/github.js",
+  "api/auth/google.js",
+  "api/auth/me.js",
+  "api/auth/logout.js",
+  "api/auth/callback/github.js",
+  "api/auth/callback/google.js",
 ];
 
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 for (const file of PUBLIC_FILES) {
+  await mkdir(dirname(join(out, file)), { recursive: true });
   await cp(join(root, file), join(out, file));
 }
 
-const shipped = (await readdir(out)).sort();
+const shipped = (await readdir(out, { recursive: true }))
+  .filter((f) => PUBLIC_FILES.includes(f.split("\\").join("/")))
+  .sort();
 const expected = [...PUBLIC_FILES].sort();
 if (JSON.stringify(shipped) !== JSON.stringify(expected)) {
   throw new Error(`bundle mismatch: shipped ${shipped} expected ${expected}`);

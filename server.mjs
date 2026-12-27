@@ -17,6 +17,8 @@ const PUBLIC_FILES = new Map([
   ["/verify.mjs", ["verify.mjs", "text/javascript; charset=utf-8"]],
   ["/qr.mjs", ["qr.mjs", "text/javascript; charset=utf-8"]],
   ["/qr-vendor.mjs", ["qr-vendor.mjs", "text/javascript; charset=utf-8"]],
+  ["/logo.svg", ["logo.svg", "image/svg+xml"]],
+  ["/logo.png", ["logo.png", "image/png"]],
   ["/demo.json", ["demo.json", "application/json; charset=utf-8"]],
 ]);
 

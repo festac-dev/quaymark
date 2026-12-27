@@ -6,21 +6,27 @@
 <title>Quaymark — invoice links that prove themselves paid</title>
 <meta name="description" content="USDC invoice-proof links on Stellar. The link checks the asset issuer, recipient, amount and memo on-chain, then stamps itself paid.">
 <link rel="stylesheet" href="styles.css">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 </head>
 <body>
+<div class="liquid" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
 <header class="topbar">
   <a class="brand" href="./">
-    <span class="brand-mark" aria-hidden="true">Q</span>
+    <img src="logo.svg" alt="" width="36" height="36">
     <span>Quaymark</span>
   </a>
-  <span class="net-badge" id="netBadge">Stellar testnet</span>
+  <div class="topbar-actions">
+    <span class="net-badge" id="netBadge">Stellar testnet</span>
+    <span class="auth-slot" data-auth-slot><a class="signin-btn" href="login.html">Sign in</a></span>
+  </div>
 </header>
 
 <main>
   <!-- Landing / create -->
   <section id="homeView">
+    <div class="hero-grid">
     <div class="hero">
-      <p class="eyebrow">USDC invoicing on Stellar</p>
+      <p class="eyebrow">USDC invoicing on Stellar · no signup · no custody</p>
       <h1>Send one link.<br>It proves itself paid.</h1>
       <p class="lede">
         A Quaymark invoice states the amount, the exact USDC issuer, your
@@ -32,6 +38,32 @@
         and overpayments say so, plainly. No custody, ever. Funds move
         wallet to wallet.
       </p>
+    </div>
+
+    <div class="preview glass" aria-label="Sample invoice preview">
+      <div class="preview-head">
+        <span>Sample invoice</span><span class="sample-chip">Sample · testnet</span>
+      </div>
+      <p class="preview-amount">25 <span>USDC</span></p>
+      <p class="preview-memo">Memo INV-1042 · exact issuer checked · recipient checked</p>
+      <div class="preview-stamp stamp paid" id="previewStamp" role="status">Paid</div>
+      <p class="hint" id="previewNote">Exact amount, exact issuer, exact memo. The link stamps itself.</p>
+      <div class="stamp-row" role="group" aria-label="Try a verdict">
+        <button type="button" class="stamp-btn" data-verdict="Paid" data-cls="paid" aria-pressed="true">Paid</button>
+        <button type="button" class="stamp-btn" data-verdict="Part-paid" data-cls="part-paid" aria-pressed="false">Part-paid</button>
+        <button type="button" class="stamp-btn" data-verdict="Overpaid" data-cls="overpaid" aria-pressed="false">Overpaid</button>
+        <button type="button" class="stamp-btn" data-verdict="Wrong issuer" data-cls="wrong-issuer" aria-pressed="false">Wrong issuer</button>
+        <button type="button" class="stamp-btn" data-verdict="Unpaid" data-cls="unpaid" aria-pressed="false">Unpaid</button>
+      </div>
+      <p class="hint">Tap a verdict. Then open a real settled demo below — those check Horizon live.</p>
+    </div>
+    </div>
+
+    <div class="stats" aria-label="Quaymark facts">
+      <div><strong>66</strong><span>tests behind every verdict</span></div>
+      <div><strong>5</strong><span>settled testnet demos, live-checked</span></div>
+      <div><strong>0</strong><span>keys or funds ever held</span></div>
+      <div><strong>2</strong><span>networks — testnet rehearsal, mainnet real</span></div>
     </div>
 
     <div class="grid">
@@ -141,6 +173,33 @@
       <p class="hint" id="receiptResult" role="status"></p>
     </section>
 
+    <section class="how" aria-label="Tamper demo and selective disclosure">
+      <h2>Try to tamper with a receipt</h2>
+      <p class="hint">This runs entirely offline on a <strong>synthetic</strong>
+      settled receipt made up in this page — no real payment, no Horizon call.
+      It mutates the amount, status, recipient, flags and totals one at a time
+      and re-derives the verdict each time. Watch every edit get rejected while
+      the untouched original passes.</p>
+      <p class="hint">Honest limit: offline re-derivation catches edits to a
+      receipt. It cannot catch a wholly fabricated receipt with fabricated
+      hashes — a receipt alone does not prove payment. For that, re-check the
+      counted hashes on Horizon or an explorer.</p>
+      <p><button type="button" id="tamperDemoBtn">Run the tamper demo</button></p>
+      <ul id="tamperDemoResults"></ul>
+      <h3>Selective disclosure</h3>
+      <p class="hint">Sometimes an accountant needs "paid, 25 USDC, testnet"
+      and nothing else — not your memo, note or recipient address. A
+      selective-disclosure bundle commits to every field separately with a
+      random salt (SHA-256). Disclosed fields reveal their value and salt so
+      anyone can recompute the commitment; hidden fields — the note, memo and
+      recipient, say — stay commitment-only, and a root hash binds the whole
+      set so fields cannot be swapped or dropped. The demo above also builds
+      one, hiding the note/memo/recipient, and verifies it in this page.
+      Same honest limit: compare the root with one shared earlier, and
+      re-check hashes on Horizon — the bundle alone proves no payment.</p>
+      <p class="hint" id="selectiveDisclosureResult" role="status"></p>
+    </section>
+
     <section class="how" aria-label="Your local usage">
       <h2>Your usage, this browser only</h2>
       <p class="hint" id="localStats">No local counters yet.</p>
@@ -218,6 +277,8 @@
   create can target mainnet; the proof page always states which network it checked.</p>
 </footer>
 
+<script src="auth.js" defer></script>
+<script src="preview.js" defer></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
